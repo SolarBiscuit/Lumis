@@ -47,7 +47,12 @@ final class FarHue {
     private record Result(int slot, int generation, byte[] rgba) {
     }
 
-    private static final ConcurrentLinkedQueue<Report> REPORTS = new ConcurrentLinkedQueue<>();
+    /**
+     * Reports from NeoVoxy's mesh threads, the latest per section (0.13.2: queued without a bound before, so a full LOD
+     * rebuild could buffer tens of MB of copies faster than {@link #REPORT_BUDGET} per frame took them).
+     */
+    private static final com.solarbiscuit.atmosphera.lumis.util.LatestQueue<Report> REPORTS =
+            new com.solarbiscuit.atmosphera.lumis.util.LatestQueue<>();
     private static final ConcurrentLinkedQueue<Result> RESULTS = new ConcurrentLinkedQueue<>();
     /** Brick buffers returned after upload (render thread offers, the worker takes); never full in practice. */
     private static final java.util.concurrent.ArrayBlockingQueue<byte[]> FREE_OUT = new java.util.concurrent.ArrayBlockingQueue<>(64);
@@ -92,7 +97,8 @@ final class FarHue {
         VoxyBridge.setLodEmitters(new VoxyBridge.LodEmitters() {
             @Override
             public int emitterWordFor(BlockState state) {
-                int level = state.getLightEmission();
+                // 0.13.4: scaled like the near volume (colored_light.emitter_scale); LODs used the raw level.
+                int level = EmitterScale.level(state, state.getLightEmission());
                 if (level <= 0) {
                     return 0;
                 }
@@ -116,7 +122,7 @@ final class FarHue {
                     world[i * 4 + 2] = oz + ((index >>> 5) & 31) * voxel + voxel / 2;
                     world[i * 4 + 3] = word;
                 }
-                REPORTS.add(new Report(lod, sx, sy, sz, world));
+                REPORTS.offer(sectionKey(lod, sx, sy, sz), new Report(lod, sx, sy, sz, world));
             }
 
             @Override
@@ -222,6 +228,7 @@ final class FarHue {
             centreX = cx;
             centreY = cy;
             centreZ = cz;
+            prune();
             for (int y = 0; y < BY; y++) {
                 for (int z = 0; z < BXZ; z++) {
                     for (int x = 0; x < BXZ; x++) {
@@ -270,6 +277,42 @@ final class FarHue {
             HueVolume.endUnpack();
         }
     }
+
+    /**
+     * 0.13.2: forgets LOD sections far outside the window. They lost their entry only when NeoVoxy reported them empty,
+     * so every section passed on a long journey stayed in memory. Beyond {@link #KEEP_BLOCKS} of the camera (four times
+     * the window's reach) NeoVoxy has normally dropped them and remeshes, and so re-reports, them before they are seen
+     * again; one it still holds stays uncoloured until its next remesh.
+     * Runs when the window moves (every 256 blocks). Render thread.
+     */
+    private static void prune() {
+        var it = SECTIONS.long2ObjectEntrySet().fastIterator();
+        int camX = centreX * BRICK_BLOCKS;
+        int camZ = centreZ * BRICK_BLOCKS;
+        long[] drop = null;
+        int n = 0;
+        while (it.hasNext()) {
+            var entry = it.next();
+            int[] e = entry.getValue();
+            if (e.length >= 4 && (Math.abs(e[0] - camX) > KEEP_BLOCKS || Math.abs(e[2] - camZ) > KEEP_BLOCKS)) {
+                if (drop == null) {
+                    drop = new long[64];
+                } else if (n == drop.length) {
+                    drop = java.util.Arrays.copyOf(drop, n * 2);
+                }
+                drop[n++] = entry.getLongKey();
+            }
+        }
+        for (int i = 0; i < n; i++) {
+            int[] old = SECTIONS.remove(drop[i]);
+            if (old != null) {
+                touch(drop[i], old, false);
+            }
+        }
+    }
+
+    /** Four times the window's reach from its centre (the window is {@code BXZ × BRICK_BLOCKS} = 2048 blocks wide). */
+    private static final int KEEP_BLOCKS = 2 * BXZ * BRICK_BLOCKS;
 
     /** A section's emitters replace its earlier ones; the bricks either touches are recomputed. */
     private static void apply(Report r) {

@@ -17,6 +17,8 @@ public abstract class ClientLevelMixin {
     @Inject(method = "sendBlockUpdated", at = @At("HEAD"))
     private void lumis$blockChanged(BlockPos pos, BlockState oldState, BlockState newState, int flags, CallbackInfo ci) {
         com.solarbiscuit.atmosphera.lumis.color.ColoredLight.onBlockChanged(pos, oldState, newState);
+        // 0.12.0: the near-field occupancy volume (sun through windows).
+        com.solarbiscuit.atmosphera.lumis.shadow.OccupancyVolume.onBlockChanged(pos, oldState, newState);
     }
 
     @Inject(method = "setSectionDirtyWithNeighbors", at = @At("HEAD"))

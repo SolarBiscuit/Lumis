@@ -223,10 +223,12 @@ public final class HorizonMap {
         int n = ColumnField.size();
         if (size != n) {
             release();
-            texA = target("Lumis horizon A", n);
-            texB = target("Lumis horizon B", n);
-            fboA = framebuffer("Lumis horizon A", texA);
-            fboB = framebuffer("Lumis horizon B", texB);
+            texA = com.solarbiscuit.atmosphera.lib.gpu.Textures.create2D("Lumis horizon A", n, n, GL30C.GL_RG32F, GL30C.GL_RG, GL11C.GL_FLOAT, GL11C.GL_NEAREST,
+                    GL11C.GL_REPEAT);
+            texB = com.solarbiscuit.atmosphera.lib.gpu.Textures.create2D("Lumis horizon B", n, n, GL30C.GL_RG32F, GL30C.GL_RG, GL11C.GL_FLOAT, GL11C.GL_NEAREST,
+                    GL11C.GL_REPEAT);
+            fboA = com.solarbiscuit.atmosphera.lib.gpu.Textures.framebuffer("Lumis horizon A", texA);
+            fboB = com.solarbiscuit.atmosphera.lib.gpu.Textures.framebuffer("Lumis horizon B", texB);
             size = n;
         }
 
@@ -234,6 +236,8 @@ public final class HorizonMap {
         // (up to 30 builds a second): it reads GlStateManager's cache once it has been checked against the driver.
         com.solarbiscuit.atmosphera.lib.gpu.GlStateSnapshot saved = com.solarbiscuit.atmosphera.lib.gpu.GlStateSnapshot.save();
 
+        // 0.13.4: restored in a finally, as FarShadows does (a throw left the state and an open snapshot behind).
+        try {
         GpuTimers.begin("lumis_shadow_build");
         GL20C.glUseProgram(program);
         GL20C.glUniform1i(uSrc, 14);
@@ -255,7 +259,9 @@ public final class HorizonMap {
         lastPasses = passes;
         GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
         GpuTimers.end("lumis_shadow_build");
-        saved.restore();
+        } finally {
+            saved.restore();
+        }
 
         centreX = cx;
         centreZ = cz;
@@ -272,35 +278,5 @@ public final class HorizonMap {
         GlslPrograms.drawFullscreen();
     }
 
-    private static int target(String name, int n) {
-        int texture = GpuResources.texture(name);
-        int previousUnit = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE15);
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, texture);
-        GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MIN_FILTER, GL11C.GL_NEAREST);
-        GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MAG_FILTER, GL11C.GL_NEAREST);
-        GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_WRAP_S, GL11C.GL_REPEAT);
-        GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_WRAP_T, GL11C.GL_REPEAT);
-        GL11C.glTexImage2D(GL11C.GL_TEXTURE_2D, 0, GL30C.GL_RG32F, n, n, 0, GL30C.GL_RG, GL11C.GL_FLOAT,
-                (FloatBuffer) null);
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
-        GL13C.glActiveTexture(previousUnit);
-        GpuResources.textureBytes(texture, (long) n * n * 8);
-        return texture;
-    }
-
-    private static int framebuffer(String name, int texture) {
-        int fbo = GpuResources.framebuffer(name);
-        int previous = GL11C.glGetInteger(GL30C.GL_DRAW_FRAMEBUFFER_BINDING);
-        GL30C.glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, fbo);
-        GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, GL30C.GL_COLOR_ATTACHMENT0, GL11C.GL_TEXTURE_2D,
-                texture, 0);
-        int status = GL30C.glCheckFramebufferStatus(GL30C.GL_DRAW_FRAMEBUFFER);
-        GL30C.glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, previous);
-        if (status != GL30C.GL_FRAMEBUFFER_COMPLETE) {
-            Lumis.LOGGER.error("Lumis horizon framebuffer incomplete: 0x{}", Integer.toHexString(status));
-        }
-        return fbo;
-    }
 
 }

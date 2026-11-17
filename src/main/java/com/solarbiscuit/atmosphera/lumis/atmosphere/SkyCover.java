@@ -2,7 +2,6 @@ package com.solarbiscuit.atmosphera.lumis.atmosphere;
 
 import com.solarbiscuit.atmosphera.lumis.Lumis;
 import com.solarbiscuit.atmosphera.lumis.sun.SunModel;
-import net.minecraftforge.fml.ModList;
 
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
@@ -49,7 +48,7 @@ public final class SkyCover {
     }
 
     private static float read() {
-        // 0.10.7: clouds drawn by a cloud mod (Stratos, through the lib's CloudCover) hide the sun too.
+        // 0.10.7: clouds drawn by a cloud mod (Atmosphera, through the lib's CloudCover) hide the sun too.
         float clouds = SunModel.sunHeight > 0f ? com.solarbiscuit.atmosphera.lib.world.CloudCover.sunCover()
                 : com.solarbiscuit.atmosphera.lib.world.CloudCover.moonCover();
         return Math.max(clouds, readNuit());
@@ -74,7 +73,7 @@ public final class SkyCover {
     }
 
     private static void probe() {
-        if (!ModList.get().isLoaded("nuit")) {
+        if (!com.solarbiscuit.atmosphera.lib.compat.AtmosCompat.isLoaded("nuit")) {
             return;
         }
         try {

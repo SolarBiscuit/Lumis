@@ -30,6 +30,9 @@ public final class LumisConfig {
     public static AtmosOption<Boolean> lodShadowDebug;
     public static AtmosOption<Boolean> entityShadows;
     public static AtmosOption<Double> leafDapple;
+    /** 0.12.0: the near-field occupancy volume (sun through windows and roof holes). */
+    public static AtmosConfig.FeatureSwitch nearOccupancy;
+    public static AtmosOption<Boolean> occupancyDebug;
     public static AtmosConfig.FeatureSwitch lightShafts;
     public static AtmosOption<LightShafts.Mode> shaftMode;
     public static AtmosOption<LightShafts.Quality> shaftQuality;
@@ -55,6 +58,12 @@ public final class LumisConfig {
     public static AtmosOption<Double> colorDark;
     public static AtmosOption<Boolean> colorDump;
     public static AtmosOption<Boolean> colorParticles;
+    /** 0.13.0: how much light colour and glow some blocks give ("modid:path=0.75", "modid:*=0.75"). */
+    public static AtmosOption<java.util.List<? extends String>> emitterScale;
+    /** 0.13.0 "Glow": ores glow (visual only). */
+    public static AtmosConfig.FeatureSwitch oreGlow;
+    public static AtmosOption<Double> oreGlowStrength;
+    public static AtmosOption<java.util.List<? extends String>> oreGlowBlocks;
     public static AtmosConfig.FeatureSwitch wetSheen;
     public static AtmosOption<Double> wetStrength;
     public static AtmosOption<Boolean> wetRings;
@@ -78,7 +87,7 @@ public final class LumisConfig {
 
     static void register() {
         AtmosConfig config = AtmosConfig.create(Lumis.MOD_ID, "Lumis");
-        config.section("lightmap", "Light colour: the colour of block light and sky light, for everything that is lit.");
+        config.section("lightmap", "Light colour", "Light colour: the colour of block light and sky light, for everything that is lit.");
         lightmap = config.featureSwitch("enabled", true, "Light colour",
                 "Warmer torch and lamp light and a sky light that follows the time of day (amber dawn, rose dusk, "
                         + "blue night). Brightness stays vanilla. Also reaches entities and distant LODs.");
@@ -91,7 +100,7 @@ public final class LumisConfig {
         flicker = config.percent("flicker", 1.0, 0.0, 2.0, ChangeTier.LIVE, "Torch flicker",
                 "How much block light flickers. 100% is vanilla, 0% is steady.");
 
-        config.section("sun", "Sun shading: the side of a block that faces the sun is lit, the other side is in shade.");
+        config.section("sun", "Sun shading", "Sun shading: the side of a block that faces the sun is lit, the other side is in shade.");
         sunShading = config.featureSwitch("shading", true, "Sun shading",
                 "Sunlit faces get a warm boost and faces turned away from the sun a cooler shade, on terrain and "
                         + "distant Voxy LODs. Only the sky-lit part changes; torch light is left alone.");
@@ -108,13 +117,13 @@ public final class LumisConfig {
         lodShading = config.toggle("lod_shading", true, ChangeTier.LIVE, "Sun shading on Voxy LODs",
                 "The same shading on distant Voxy LOD terrain, so there is no lighting step where the LODs begin. "
                         + "Costs about 0.07 ms of GPU time at 1440p on a fast card (more than the shading nearby).");
-        config.group();
+        config.subheading("entity_light", "Entities");
         entityLight = config.featureSwitch("entity_light", true, "Entity sun light",
                 "Mobs, players and block entities are lit from the sun's side instead of vanilla's fixed directions.");
         entityStrength = config.percent("entity_strength", 0.7, 0.0, 1.0, ChangeTier.LIVE, "Entity sun light amount",
                 "How far the entity light turns towards the sun.");
 
-        config.section("shadows", "Sun shadows: terrain, trees and buildings shade what lies behind them from the sun.");
+        config.section("shadows", "Sun shadows", "Sun shadows: terrain, trees and buildings shade what lies behind them from the sun.");
         shadows = config.featureSwitch("enabled", true, "Sun shadows",
                 "Shadows of terrain, trees and buildings, from the sun and the moon, without a shadow pass: a height "
                         + "map of the world around you, rebuilt only when the sun or the camera moved. Needs sun shading. "
@@ -129,15 +138,24 @@ public final class LumisConfig {
         lodShadows = config.toggle("lod_shadows", true, ChangeTier.LIVE, "Shadows on distant terrain",
                 "Mountains and cliffs far away cast sun shadows on distant (NeoVoxy) terrain too, from coarse heights "
                         + "NeoVoxy reports (needs NeoVoxy 1.44.1 or newer; not on LOW shadow distance).");
+        config.groupAtEnd("debug", "Debug");
+        occupancyDebug = config.toggle("occupancy_debug", false, ChangeTier.LIVE, "Sun-through-windows debug view",
+                "For testing: faces towards the sun are lit where the walk through the block map reaches the sun, dark where a "
+                        + "block stops it (grey: outside the map, darker grey: facing away), without clouds. Leave off.");
         lodShadowDebug = config.toggle("lod_shadow_debug", false, ChangeTier.LIVE, "Distant shadow debug view",
                 "For testing: distant (NeoVoxy) terrain is drawn white where the sun reaches it and red where distant "
                         + "terrain shades it, with no other shading. Leave off.");
+        config.group("shadows", "Sun shadows");
         entityShadows = config.toggle("entity_shadows", true, ChangeTier.LIVE, "Shadows on mobs",
                 "Mobs and players standing in a sun shadow are darker too.");
+        nearOccupancy = config.featureSwitch("near_occupancy", true, "Sun through windows",
+                "Within about 32 blocks, sunlight and light shafts find their way through windows, holes in roofs and "
+                        + "under overhangs (a map of the blocks round you; the height map alone shades everything under a "
+                        + "roof). 128 KB of video memory.");
         leafDapple = config.percent("leaf_dapple", 0.45, 0.0, 1.0, ChangeTier.LIVE, "Sunflecks under leaves",
                 "Under a leaf canopy, patches of sunlight drift across the ground in the shade (0% = solid shade).");
 
-        config.section("light_shafts", "Light shafts: sunbeams through trees and gaps, in a thin mist.");
+        config.section("light_shafts", "Light shafts", "Light shafts: sunbeams through trees and gaps, in a thin mist.");
         lightShafts = config.featureSwitch("enabled", true, "Light shafts",
                 "Visible sunbeams where light falls through leaves, gaps and overhangs, and a thin mist near the "
                         + "ground that the sun lights up. Off in caves and under Fabulous graphics; under water they "
@@ -172,6 +190,7 @@ public final class LumisConfig {
         shaftTemporal = config.toggle("temporal", true, ChangeTier.LIVE, "Temporal light shafts",
                 "Each frame marches half the steps at a shifting offset and blends with the frames before (the camera's "
                         + "motion is followed), for smoother beams at lower cost. Off: every frame marches all steps.");
+        config.group("water_lighting", "Water lighting");
         shaftUnderwaterOn = config.toggle("underwater_enabled", true, ChangeTier.LIVE, "Underwater light shafts",
                 "Sunbeams through the water while your head is under water (type and strength below), whatever the "
                         + "light shaft type in the air.");
@@ -188,11 +207,13 @@ public final class LumisConfig {
                 "Looking up from under water: rays fanning out from the bright window in the surface towards the sun, "
                         + "over the beams; kelp, rock and mobs in front of it cut dark streaks. With the RAYS type they "
                         + "are the whole effect.");
+        config.headerSwitch(shaftUnderwaterOn);
+        config.groupAtEnd("debug", "Debug");
         shaftDebug = config.slider("debug", 0, 0, 3, 1, ChangeTier.LIVE, "Light shaft debug view",
                 "For testing: 1 march length / depth / sky (radial: open-sky share / falloff), 2 sun visibility in the "
                         + "air, 3 raw light. 0 is off.");
 
-        config.section("colored_light", "Light colour per light source: soul fire is blue, redstone red, lava orange.");
+        config.section("colored_light", "Coloured block light", "Light colour per light source: soul fire is blue, redstone red, lava orange.");
         coloredLight = config.featureSwitch("enabled", true, "Coloured block light",
                 "Block light takes the colour of the blocks that give it (torches stay as they are). Only the colour "
                         + "changes; how far light reaches is still the game's own. Nothing is added to chunk building.");
@@ -212,11 +233,27 @@ public final class LumisConfig {
         colorParticles = config.toggle("particles", true, ChangeTier.LIVE, "Coloured particles",
                 "Smoke, dust and other particles take the colour of the light they drift through (flames and other "
                         + "particles that give light keep their own colour).");
+        emitterScale = config.stringList("emitter_scale", java.util.List.of("botania:*=0.75"), ChangeTier.LIVE,
+                "Light colour scale per block",
+                "Scales how much light colour and glow in the air a block gives (its game light level is unchanged): "
+                        + "\"modid:block=0.5\" or \"modid:*=0.75\" for a whole mod. Botania's glowing flowers give 25% less by default.");
+        config.groupAtEnd("debug", "Debug");
         colorDump = config.toggle("dump_colors", false, ChangeTier.LIVE, "List light colours (for pack makers)",
                 "Writes every light-emitting block, the colour it gets and why to logs/lumis-light-colors.csv once, "
                         + "when a world is loaded.");
 
-        config.section("wet", "Wet surfaces: rain darkens the ground and makes it reflect the sky.");
+        config.section("glow", "Glow", "Glow (0.13.0): ores whose gems and metal glow faintly in the dark.");
+        oreGlow = config.featureSwitch("ores", true, "Glowing ores",
+                "The coloured specks of ores (vanilla and modded: everything tagged as an ore) glow softly, so they "
+                        + "show in dark caves; the bloom of the lens effects gives them a halo. Only how they look: they give "
+                        + "no light, and mobs spawn as before.");
+        oreGlowStrength = config.percent("ore_strength", 1.0, 0.0, 2.0, ChangeTier.LIVE, "Ore glow",
+                "How strongly ore specks glow.");
+        oreGlowBlocks = config.stringList("ore_blocks", java.util.List.of(), ChangeTier.REMESH, "More glowing blocks",
+                "Extra blocks whose coloured specks glow (\"modid:block\" or \"modid:*\"), besides every block tagged as an "
+                        + "ore. Start an entry with ! to keep a block from glowing (\"!minecraft:coal_ore\").");
+
+        config.section("wet", "Wet surfaces", "Wet surfaces: rain darkens the ground and makes it reflect the sky.");
         wetSheen = config.featureSwitch("enabled", true, "Wet surfaces in rain",
                 "While it rains, ground, roofs and walls the rain reaches turn a little darker and reflect the sky, with "
                         + "rain rings near you. They dry over about a minute after the rain stops. Not under roofs or "
@@ -226,11 +263,11 @@ public final class LumisConfig {
         wetRings = config.toggle("rain_rings", true, ChangeTier.LIVE, "Rain rings on wet ground",
                 "Rings from raindrops on upward faces near you while it rains.");
 
-        config.section("lens", "Lens and colour: bloom, a lens flare from the sun, vibrance and a vignette over the picture.");
+        config.section("lens", "Lens and colour", "Lens and colour: bloom, a lens flare from the sun, vibrance and a vignette over the picture.");
         lens = config.featureSwitch("enabled", true, "Lens and colour effects",
                 "Effects on the finished picture, hand included. Off under shaderpacks that do their own bloom and "
                         + "colour grading.");
-        config.group();
+        config.subheading("bloom", "Bloom");
         lensBloomOn = config.toggle("bloom_enabled", true, ChangeTier.LIVE, "Bloom",
                 "Bright things glow softly into their surroundings: the sun, lava, lanterns and glowstone at night, "
                         + "sunlit snow. The sky itself does not bloom.");
@@ -240,19 +277,19 @@ public final class LumisConfig {
                 "How bright a pixel must be to bloom in daylight (brightness 0-100%). Lower: more of the picture glows.");
         lensBloomNightThreshold = config.percent("bloom_night_threshold", 0.5, 0.2, 1.0, ChangeTier.LIVE,
                 "Bloom threshold (night)", "The same at night, when lights are dimmer on screen.");
-        config.group();
+        config.subheading("lens_flare", "Lens flare");
         lensFlareOn = config.toggle("lens_flare_enabled", true, ChangeTier.LIVE, "Lens flare",
                 "Looking towards the sun: coloured ghosts across the screen, a faint halo and a starburst. Fades as "
                         + "leaves, hills or skybox clouds cover the sun.");
         lensFlare = config.percent("lens_flare", 0.5, 0.0, 2.0, ChangeTier.LIVE, "Lens flare strength",
                 "How bright the flare is.");
-        config.group();
+        config.subheading("vibrance", "Vibrance");
         lensVibranceOn = config.toggle("vibrance_enabled", false, ChangeTier.LIVE, "Vibrance",
                 "Like NVIDIA's digital vibrance: dull colours become more vivid while already vivid ones change little.");
         lensVibrance = config.percent("vibrance", 0.65, 0.0, 1.0, ChangeTier.LIVE, "Vibrance amount",
                 "50% leaves colours as they are; above it dull colours gain saturation, below it colours fade evenly "
                         + "towards grey (0% = grey).");
-        config.group();
+        config.subheading("vignette", "Vignette");
         lensVignetteOn = config.toggle("vignette_enabled", false, ChangeTier.LIVE, "Vignette",
                 "Shades the corners of the picture towards the vignette colour.");
         lensVignette = config.percent("vignette", 0.35, 0.0, 1.0, ChangeTier.LIVE, "Vignette strength",

@@ -1,5 +1,8 @@
 package com.solarbiscuit.atmosphera.lumis.post;
 
+import static com.solarbiscuit.atmosphera.lib.util.AtmosMath.lerp;
+import static com.solarbiscuit.atmosphera.lib.util.AtmosMath.smoothstep;
+
 import com.solarbiscuit.atmosphera.lib.feature.AtmosFeature;
 import com.solarbiscuit.atmosphera.lib.feature.Capability;
 import com.solarbiscuit.atmosphera.lib.gpu.GlStateSnapshot;
@@ -89,6 +92,29 @@ public final class LensEffects {
                 .register();
         PostPasses.register(feature, PostPasses.Stage.AFTER_WEATHER, 70, "lumis_lens_prepare", LensEffects::prepare);
         PostPasses.register(feature, PostPasses.Stage.FINAL, 50, "lumis_lens", LensEffects::composite);
+    }
+
+    /**
+     * 0.13.4: once per frame: frees the targets while the feature is off. The scene copy (full resolution) and the
+     * bloom chain stayed allocated for the rest of the session once the lens had run.
+     */
+    public static void update() {
+        if (feature == null || feature.isActive() || sunVis == null && source == null) {
+            return;
+        }
+        if (sunVis != null) {
+            sunVis.release();
+            sunVis = null;
+            for (int i = 0; i < LEVELS; i++) {
+                CHAIN[i].release();
+                CHAIN[i] = null;
+            }
+        }
+        if (source != null) {
+            source.release();
+            source = null;
+        }
+        prepared = false;
     }
 
     private static float bloom() {
@@ -342,11 +368,11 @@ public final class LensEffects {
             Lumis.LOGGER.error("Lens effects are off: a shader did not compile (see above).");
             return false;
         }
-        uSunVis = locate(sunVisProgram, "u_Depth", "u_Sun", "atmos_CloudT");
-        uBright = locate(brightProgram, "u_Scene", "u_Depth", "u_SunVis", "u_Knee", "u_Sun", "u_SunCol");
-        uDown = locate(downProgram, "u_Src");
-        uUp = locate(upProgram, "u_Src", "u_Dst");
-        uComposite = locate(compositeProgram, "u_Scene", "u_Bloom", "u_SunVis", "u_Mix", "u_Sun", "u_SunCol", "u_Grade",
+        uSunVis = com.solarbiscuit.atmosphera.lib.gpu.PostProgram.locate(sunVisProgram, "u_Depth", "u_Sun", "atmos_CloudT");
+        uBright = com.solarbiscuit.atmosphera.lib.gpu.PostProgram.locate(brightProgram, "u_Scene", "u_Depth", "u_SunVis", "u_Knee", "u_Sun", "u_SunCol");
+        uDown = com.solarbiscuit.atmosphera.lib.gpu.PostProgram.locate(downProgram, "u_Src");
+        uUp = com.solarbiscuit.atmosphera.lib.gpu.PostProgram.locate(upProgram, "u_Src", "u_Dst");
+        uComposite = com.solarbiscuit.atmosphera.lib.gpu.PostProgram.locate(compositeProgram, "u_Scene", "u_Bloom", "u_SunVis", "u_Mix", "u_Sun", "u_SunCol", "u_Grade",
                 "u_Vignette");
         return true;
     }
@@ -364,22 +390,5 @@ public final class LensEffects {
 
     private static int program(String name, String fragment) {
         return GlslPrograms.compile(name, GlslPrograms.FULLSCREEN_VERTEX_460, fragment);
-    }
-
-    private static int[] locate(int program, String... names) {
-        int[] out = new int[names.length];
-        for (int i = 0; i < names.length; i++) {
-            out[i] = GL20C.glGetUniformLocation(program, names[i]);
-        }
-        return out;
-    }
-
-    private static float lerp(float a, float b, float t) {
-        return a + (b - a) * t;
-    }
-
-    private static float smoothstep(float a, float b, float x) {
-        float t = Math.max(0f, Math.min(1f, (x - a) / (b - a)));
-        return t * t * (3f - 2f * t);
     }
 }

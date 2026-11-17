@@ -33,10 +33,28 @@ public abstract class BlockEntityRenderDispatcherMixin {
     private static MultiBufferSource lumis$tint(MultiBufferSource buffers) {
         BlockEntity be = lumis$blockEntity;
         lumis$blockEntity = null;
-        if (be == null) {
-            return buffers;
+        MultiBufferSource out = buffers;
+        if (be != null) {
+            BlockPos pos = be.getBlockPos();
+            out = ColoredLight.tint(buffers, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
         }
-        BlockPos pos = be.getBlockPos();
-        return ColoredLight.tint(buffers, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
+        // 0.13.2: whatever this block entity draws through the dispatchers uses the next tint instance.
+        com.solarbiscuit.atmosphera.lumis.color.TintedBuffers.enter();
+        return out;
+    }
+
+    @Inject(method = "setupAndRender", at = @At("RETURN"))
+    private static void lumis$drawn(CallbackInfo ci) {
+        com.solarbiscuit.atmosphera.lumis.color.TintedBuffers.exit();
+    }
+
+    /**
+     * 0.13.4: {@code render} skips {@code setupAndRender} for a block entity out of range (most of them), which left it
+     * in the capture until the next one rendered; the last of a session kept its level alive at the title screen.
+     */
+    @Inject(method = "render", at = @At("RETURN"))
+    private <E extends BlockEntity> void lumis$released(E blockEntity, float partial, PoseStack pose,
+                                                         MultiBufferSource buffers, CallbackInfo ci) {
+        lumis$blockEntity = null;
     }
 }

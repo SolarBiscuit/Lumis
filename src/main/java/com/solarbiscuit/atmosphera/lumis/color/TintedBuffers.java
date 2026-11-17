@@ -18,7 +18,41 @@ import java.util.ArrayList;
  * call that asked for it.
  */
 public final class TintedBuffers implements MultiBufferSource {
-    static final TintedBuffers INSTANCE = new TintedBuffers();
+    /**
+     * 0.13.2: one instance per nesting depth of the entity and block-entity dispatchers (a block entity that draws
+     * another block entity or an entity, contraptions). With a single instance a nested tint reset the pool, and the
+     * outer object's consumers were redirected to the inner one's buffers and colour. Deeper levels share the last.
+     */
+    private static final TintedBuffers[] STACK = new TintedBuffers[4];
+    private static int depth;
+
+    /** The instance for the current nesting depth. Render thread. */
+    static TintedBuffers current() {
+        int d = Math.min(depth, STACK.length - 1);
+        TintedBuffers buffers = STACK[d];
+        if (buffers == null) {
+            buffers = new TintedBuffers();
+            STACK[d] = buffers;
+        }
+        return buffers;
+    }
+
+    /** A dispatcher starts drawing one object (after its tint was chosen). Render thread. */
+    public static void enter() {
+        depth++;
+    }
+
+    /** That object is drawn. Render thread. */
+    public static void exit() {
+        if (depth > 0) {
+            depth--;
+        }
+    }
+
+    /** Once per frame: back to depth 0 (an exception thrown inside a render skips its {@link #exit}). */
+    static void newFrame() {
+        depth = 0;
+    }
 
     private MultiBufferSource delegate;
     private float r;

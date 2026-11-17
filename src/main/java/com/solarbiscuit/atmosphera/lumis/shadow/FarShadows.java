@@ -13,7 +13,6 @@ import org.lwjgl.opengl.GL30C;
 import org.lwjgl.system.MemoryUtil;
 
 import java.nio.FloatBuffer;
-import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
  * Sun shadows on distant terrain (Lumis 0.10.0, NeoVoxy API 4): a coarse height field of 8-block cells, 2048 blocks
@@ -58,7 +57,12 @@ public final class FarShadows {
         }
     }
 
-    private static final ConcurrentLinkedQueue<Report> REPORTS = new ConcurrentLinkedQueue<>();
+    /**
+     * Reports from NeoVoxy's mesh threads, the latest per section (0.13.2: a full LOD rebuild re-reports sections faster
+     * than {@link #REPORT_BUDGET} per frame takes them; each waiting report held a 2 KB copy of its tops).
+     */
+    private static final com.solarbiscuit.atmosphera.lumis.util.LatestQueue<Report> REPORTS =
+            new com.solarbiscuit.atmosphera.lumis.util.LatestQueue<>();
     private static final Long2ObjectOpenHashMap<Tile> TILES = new Long2ObjectOpenHashMap<>();
     private static volatile boolean wanted;
     private static boolean registered;
@@ -169,7 +173,8 @@ public final class FarShadows {
                 if (lod > 6) {
                     return;   // a section over 2048 blocks wide adds nothing the window could hold
                 }
-                REPORTS.add(new Report(lod, sx, sy, sz, top.clone()));
+                REPORTS.offer((long) lod << 60 | ((long) sx & 0xFFFFF) << 40 | ((long) sy & 0xFFF) << 28
+                        | ((long) sz & 0xFFFFFFF), new Report(lod, sx, sy, sz, top.clone()));
             }
 
             @Override
@@ -414,11 +419,14 @@ public final class FarShadows {
         window = new float[N * N];
         java.util.Arrays.fill(window, -1e4f);
         upload = MemoryUtil.memAllocFloat(N * N);
-        heightTex = texture2D("Lumis far heights", GL30C.GL_R32F, GL30C.GL_RED);
-        texA = texture2D("Lumis far horizon A", GL30C.GL_RG32F, GL30C.GL_RG);
-        texB = texture2D("Lumis far horizon B", GL30C.GL_RG32F, GL30C.GL_RG);
-        fboA = framebuffer(texA);
-        fboB = framebuffer(texB);
+        heightTex = com.solarbiscuit.atmosphera.lib.gpu.Textures.create2D("Lumis far heights", N, N, GL30C.GL_R32F, GL30C.GL_RED, GL11C.GL_FLOAT,
+                GL11C.GL_NEAREST, GL11C.GL_REPEAT);
+        texA = com.solarbiscuit.atmosphera.lib.gpu.Textures.create2D("Lumis far horizon A", N, N, GL30C.GL_RG32F, GL30C.GL_RG, GL11C.GL_FLOAT,
+                GL11C.GL_NEAREST, GL11C.GL_REPEAT);
+        texB = com.solarbiscuit.atmosphera.lib.gpu.Textures.create2D("Lumis far horizon B", N, N, GL30C.GL_RG32F, GL30C.GL_RG, GL11C.GL_FLOAT,
+                GL11C.GL_NEAREST, GL11C.GL_REPEAT);
+        fboA = com.solarbiscuit.atmosphera.lib.gpu.Textures.framebuffer("Lumis far horizon", texA);
+        fboB = com.solarbiscuit.atmosphera.lib.gpu.Textures.framebuffer("Lumis far horizon", texB);
         if (program < 0) {
             program = GlslPrograms.compile("Lumis far horizon map", GlslPrograms.FULLSCREEN_VERTEX_460,
                     "#version 460 core" + (char) 10 + SOURCE);
@@ -434,29 +442,6 @@ public final class FarShadows {
         dirty = true;
         builtUploads = -1;
         valid = false;
-    }
-
-    private static int texture2D(String owner, int internal, int format) {
-        int tex = GpuResources.texture(owner);
-        int previous = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE15);
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, tex);
-        GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MIN_FILTER, GL11C.GL_NEAREST);
-        GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MAG_FILTER, GL11C.GL_NEAREST);
-        GL11C.glTexImage2D(GL11C.GL_TEXTURE_2D, 0, internal, N, N, 0, format, GL11C.GL_FLOAT, (FloatBuffer) null);
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
-        GL13C.glActiveTexture(previous);
-        GpuResources.textureBytes(tex, (long) N * N * (internal == GL30C.GL_R32F ? 4 : 8));
-        return tex;
-    }
-
-    private static int framebuffer(int tex) {
-        int fbo = GpuResources.framebuffer("Lumis far horizon");
-        int previous = GL11C.glGetInteger(GL30C.GL_DRAW_FRAMEBUFFER_BINDING);
-        GL30C.glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, fbo);
-        GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, GL30C.GL_COLOR_ATTACHMENT0, GL11C.GL_TEXTURE_2D, tex, 0);
-        GL30C.glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, previous);
-        return fbo;
     }
 
     private static void uploadWindow() {

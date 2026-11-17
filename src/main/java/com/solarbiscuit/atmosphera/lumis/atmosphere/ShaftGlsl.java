@@ -9,36 +9,58 @@ import com.solarbiscuit.atmosphera.lumis.shadow.ShadowGlsl;
 final class ShaftGlsl {
     private static final String COMMON = """
             const float LUMIS_PI4 = 12.566371;
-            // Interleaved gradient noise (Jimenez 2014): a cheap per-pixel offset that the upsample smooths out.
-            float lumis_ign(vec2 p) {
-                return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
-            }
             // Camera-relative position of a main-buffer pixel, and its window depth.
-            vec3 lumis_rel(sampler2D depthTex, mat4 invViewProj, ivec2 px, ivec2 size, out float depth) {
-                depth = texelFetch(depthTex, px, 0).r;
+            vec3 lumis_relDepth(mat4 invViewProj, ivec2 px, ivec2 size, float depth) {
                 vec2 uv = (vec2(px) + 0.5) / vec2(size);
                 vec4 p = invViewProj * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
                 return p.xyz / p.w;
+            }
+            vec3 lumis_rel(sampler2D depthTex, mat4 invViewProj, ivec2 px, ivec2 size, out float depth) {
+                depth = texelFetch(depthTex, px, 0).r;
+                return lumis_relDepth(invViewProj, px, size, depth);
             }
             """;
 
     /** Underwater caustics shared by the march and the Snell-window ray mask (0.8.6). */
     private static final String CAUSTIC = """
-            uniform vec4 u_Waves[25]; // caustic terms: xy wave vector (radians per block), z amplitude,
-                                      // w phase at the camera now (camera position and drift added on the CPU)
+            uniform vec4 u_Base[5];   // the 5 base waves: xy wave vector (radians per block), w phase at the camera now
+                                      // (camera position and drift added on the CPU)
             // Caustics (0.8.6): the light the swell focuses, C = (sum of 5 drifting cosines)^2 / 2.5, mean 1, sparse
-            // bright spots that become beams below. Expanded it is 25 cosines (u_Waves), so its mean along a straight
-            // stretch of the surface has a closed form: each term times sinc(k . half-stretch). x is the stretch's
-            // middle and h its half-length (camera-relative, on the surface); returns C's mean minus 1.
+            // bright spots that become beams below. Expanded it is 25 cosines, so its mean along a straight stretch of
+            // the surface has a closed form: each term times sinc(k . half-stretch). x is the stretch's middle and h its
+            // half-length (camera-relative, on the surface); returns C's mean minus 1.
             // The march samples a step's caustics with this mean instead of at one point: sampling them at 6 points
             // per 40-block ray aliased, and the temporal history averaged that into a plain glow (0.8.2-0.8.5).
+            // 0.13.1 (L1): the 25 terms (5 doubled waves, 10 sums, 10 differences) are built from the 5 base waves by the
+            // angle-sum rules: 20 trig calls instead of 50, the same result up to rounding (the underwater march 6%
+            // faster in the measurement build, shots identical).
             float lumis_causticMean(vec2 x, vec2 h) {
+                float c[5];
+                float s[5];
+                float ca[5];
+                float sa[5];
+                float al[5];
+                for (int i = 0; i < 5; i++) {
+                    vec4 w = u_Base[i];
+                    float th = dot(w.xy, x) + w.w;
+                    c[i] = cos(th);
+                    s[i] = sin(th);
+                    al[i] = dot(w.xy, h);
+                    ca[i] = cos(al[i]);
+                    sa[i] = sin(al[i]);
+                }
                 float ac = 0.0;
-                for (int i = 0; i < 25; i++) {
-                    vec4 w = u_Waves[i];
-                    float a = dot(w.xy, h);
-                    float sinc = abs(a) < 1e-3 ? 1.0 : sin(a) / a;
-                    ac += w.z * sinc * cos(dot(w.xy, x) + w.w);
+                for (int i = 0; i < 5; i++) {
+                    float a2 = 2.0 * al[i];
+                    float sinc2 = abs(a2) < 1e-3 ? 1.0 : 2.0 * sa[i] * ca[i] / a2;
+                    ac += 0.2 * (2.0 * c[i] * c[i] - 1.0) * sinc2;
+                    for (int j = i + 1; j < 5; j++) {
+                        float ap = al[i] + al[j];
+                        float am = al[i] - al[j];
+                        float sp = abs(ap) < 1e-3 ? 1.0 : (sa[i] * ca[j] + ca[i] * sa[j]) / ap;
+                        float sm = abs(am) < 1e-3 ? 1.0 : (sa[i] * ca[j] - ca[i] * sa[j]) / am;
+                        ac += 0.4 * ((c[i] * c[j] - s[i] * s[j]) * sp + (c[i] * c[j] + s[i] * s[j]) * sm);
+                    }
                 }
                 return ac;
             }
@@ -72,11 +94,11 @@ final class ShaftGlsl {
             uniform vec4 u_Absorb;  // rgb: water absorption per block without Torrente
             uniform vec4 u_Beam;    // x: haze (share of the mean light kept under water), y: beam gain, z: water gain
             out vec4 o_Out;
-            """ + COMMON + CAUSTIC + ShadowGlsl.VIS_POINT + com.solarbiscuit.atmosphera.lib.world.ColumnFieldShader.GLSL + """
-            float lumis_hg(float c, float g) {
-                float g2 = g * g;
-                return (1.0 - g2) / (LUMIS_PI4 * pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5));
-            }
+            uniform usampler3D lumis_OccTex; // 0.12.0: the near-field occupancy volume (unit 8)
+            uniform vec4 u_Tail;     // 0.13.1 (L2): x highest caster (camera-relative y), y 1 when known
+            uniform sampler2D u_LowDepthM; // 0.13.1 (L4): the low-resolution depth (g: window depth), made first
+            """ + COMMON + CAUSTIC + ShadowGlsl.VIS_POINT + ShadowGlsl.OCC + ShadowGlsl.OCC_REFINE
+            + com.solarbiscuit.atmosphera.lib.world.ColumnFieldShader.GLSL + """
 
             // Under water (0.7.2) ------------------------------------------------------------------------------
             // Absorption per block: Torrente's water style when it is installed and running, else the default.
@@ -166,8 +188,10 @@ final class ShaftGlsl {
             void main() {
                 ivec2 size = textureSize(u_Depth, 0);
                 ivec2 px = min(ivec2(gl_FragCoord.xy) * u_Info.x + u_Info.x / 2, size - 1);
-                float depth;
-                vec3 rel = lumis_rel(u_Depth, u_InvViewProj, px, size, depth);
+                // 0.13.1 (L4): the window depth from the low-resolution depth (made first, the same texels), not a
+                // scattered read of the full-resolution depth.
+                float depth = texelFetch(u_LowDepthM, ivec2(gl_FragCoord.xy), 0).g;
+                vec3 rel = lumis_relDepth(u_InvViewProj, px, size, depth);
                 float dist = length(rel);
                 vec3 dir = rel / max(dist, 1e-4);
                 // Sky pixels march to the limit, so beams show against the sky.
@@ -185,13 +209,13 @@ final class ShaftGlsl {
                 // Two lobes: the forward glow around the sun plus a weak back lobe, so beams still show looking away
                 // from it. Their g and mix follow the weather (set on the CPU). Once per pixel.
                 float c = dot(dir, lumis_Sun.xyz);
-                float lobes = mix(lumis_hg(c, u_Phase.x), lumis_hg(c, -u_Phase.y), u_Phase.z);
+                float lobes = mix(atmos_henyeyGreenstein(c, u_Phase.x), atmos_henyeyGreenstein(c, -u_Phase.y), u_Phase.z);
                 float phase = mix(1.0 / LUMIS_PI4, lobes, 0.7);
                 bool sunOn = u_Info.w != 0;
                 bool glow = u_Glow.x > 0.0;
                 // 0.7.1: with temporal accumulation the offset moves every frame (golden-ratio sequence), so the
                 // history averages different sample positions: more effective steps than are marched per frame.
-                float jitter = fract(lumis_ign(gl_FragCoord.xy) + u_Temporal.x);
+                float jitter = fract(atmos_ign(gl_FragCoord.xy) + u_Temporal.x);
                 if (u_Water.x > 0.5) {
                     // 0.8.17: two thirds of air's steps (MEDIUM 4 per frame with temporal): the box-filtered caustics
                     // cover each whole step, so fewer, longer steps keep the beams (measured in one session at 1440p).
@@ -199,7 +223,7 @@ final class ShaftGlsl {
                     int wSteps = clamp(int(ceil(float(wMax) * sqrt(len / u_Medium.w))), min(2, wMax), wMax);
                     // Under water (0.8.11) a broad lobe of its own (g 0.3), about 1.5x the even level towards the sun: air's forward
                     // lobe (g about 0.85), even at 5% of the phase, made a white disc at the refracted sun.
-                    float waterPhase = mix(1.0 / LUMIS_PI4, lumis_hg(c, 0.3), 0.3);
+                    float waterPhase = mix(1.0 / LUMIS_PI4, atmos_henyeyGreenstein(c, 0.3), 0.3);
                     o_Out = lumis_underwater(dir, len, jitter, wSteps, waterPhase);
                     return;
                 }
@@ -237,7 +261,15 @@ final class ShaftGlsl {
                         if (sunOn) {
                             // Clouds shade the air too, so beams pour through cloud breaks; litShare uses the same
                             // vis, so the contrast term does not cancel it.
-                            float vis = lumis_visPoint(p) * atmos_cloudShadow(p);
+                            // 0.13.1 (L2): nothing casts a shadow above the highest caster: no horizon-map fetch there
+                            // (the open-sky march 0.002-0.003 ms faster).
+                            float vis = u_Tail.y > 0.5 && p.y > u_Tail.x ? 1.0 : lumis_visPoint(p);
+                            // 0.12.0: near the camera, the occupancy walk lets beams through windows and roof holes
+                            // (0.13.1: within 24 blocks, was 32).
+                            if (sMid < 24.0) {
+                                vis = lumis_occRefine(p, vis, lumis_OccMod.w);
+                            }
+                            vis *= atmos_cloudShadow(p);
                             vec3 tint = mix(u_TintLow.rgb, u_TintHigh.rgb, clamp(above * u_TintLow.w, 0.0, 1.0));
                             inscatter += weight * vis;
                             inscatterTint += (weight * vis) * tint;
@@ -257,6 +289,11 @@ final class ShaftGlsl {
                 // of its light, so beams stand out from the haze instead of drowning in it.
                 float litShare = inscatter / max(unshadowed, 1e-6);
                 vec3 rays = inscatterTint * ((1.0 - u_Shape.x * litShare) * u_Shape.y);
+                // 0.11.5: over the sky the march runs behind the drawn clouds; a cloud mod's on-screen transmittance
+                // (lib CloudCover) keeps the glow off clouds in front of the sun (it only knew their shadows).
+                if (depth >= 1.0) {
+                    rays *= atmos_cloudTransmittance((vec2(px) + 0.5) / vec2(size));
+                }
                 // Block light scatters evenly (no strong forward lobe from a lamp a few blocks away).
                 o_Out = vec4(u_Light.rgb * rays * phase + glowLight * (u_Glow.x / LUMIS_PI4), transmit);
                 if (u_Info.z == 3) {
@@ -278,6 +315,7 @@ final class ShaftGlsl {
             uniform sampler2D u_Depth;
             uniform mat4 u_InvViewProj;
             uniform ivec4 u_Info;   // x: divisor, y: 1 = history valid
+            uniform sampler2D u_LowDepthR; // 0.13.1 (L4): the low-resolution depth (g: window depth)
             out vec4 o_Out;
             """ + COMMON + com.solarbiscuit.atmosphera.lib.gpu.PostPasses.REPROJECT_GLSL + """
             void main() {
@@ -299,8 +337,9 @@ final class ShaftGlsl {
                 }
                 ivec2 size = textureSize(u_Depth, 0);
                 ivec2 fpx = min(px * u_Info.x + u_Info.x / 2, size - 1);
-                float depth;
-                vec3 rel = lumis_rel(u_Depth, u_InvViewProj, fpx, size, depth);
+                // 0.13.1 (L4): from the low-resolution depth (the resolve 0.002 ms faster).
+                float depth = texelFetch(u_LowDepthR, px, 0).g;
+                vec3 rel = lumis_relDepth(u_InvViewProj, fpx, size, depth);
                 float sky = depth >= 1.0 ? 1.0 : 0.0;
                 vec2 uv = atmos_reproject(sky > 0.5 ? normalize(rel) : rel, sky);
                 if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
@@ -343,7 +382,7 @@ final class ShaftGlsl {
                 vec2 uv = gl_FragCoord.xy * float(div) / size;
                 vec2 toSun = (u_SunPos.xy - uv) * vec2(u_SunPos.z, 1.0);
                 float core = exp(-dot(toSun, toSun) / (u_Ray.x * u_Ray.x));
-                // 0.10.7: sky behind a cloud mod's clouds (Stratos) is not open sky for the rays.
+                // 0.10.7: sky behind a cloud mod's clouds (Atmosphera) is not open sky for the rays.
                 o_Out = vec4(sky * (core + u_Ray.y) * atmos_cloudTransmittance(uv), 0.0, 0.0, 1.0);
             }
             """;
@@ -464,7 +503,8 @@ final class ShaftGlsl {
                 ivec2 size = textureSize(u_Depth, 0);
                 ivec2 px = min(ivec2(gl_FragCoord.xy) * u_Info.x + u_Info.x / 2, size - 1);
                 float d = texelFetch(u_Depth, px, 0).r;
-                o_Out = vec4(d >= 1.0 ? 1e5 : atmos_Proj.y / ((d * 2.0 - 1.0) + atmos_Proj.x), 0.0, 0.0, 1.0);
+                // 0.13.1: g keeps the window depth (L4: the march and the resolve read it here).
+                o_Out = vec4(d >= 1.0 ? 1e5 : atmos_Proj.y / ((d * 2.0 - 1.0) + atmos_Proj.x), d, 0.0, 1.0);
             }
             """;
 

@@ -50,6 +50,16 @@ public final class SunShadows {
     }
 
     public static void register() {
+        // 0.13.2: leaving a level drops the references to it (they kept the old world in memory at the title screen).
+        com.solarbiscuit.atmosphera.lib.client.AtmosClient.onLeaveLevel(() -> {
+            farLevel = null;
+            com.solarbiscuit.atmosphera.lumis.lightmap.DimensionProfiles.forgetLevel();
+            // 0.13.4: the occupancy volume held the left level, and the distant heights their tiles and textures.
+            OccupancyVolume.leaveLevel();
+            if (!Lumis.stopping) {
+                FarShadows.clear();
+            }
+        });
         feature = AtmosFeature.builder(Lumis.MOD_ID, "sun_shadows")
                 .provides(Capability.SUN_SHADOWS)
                 .uses(AtmosFeature.Uses.TERRAIN_SHADER, AtmosFeature.Uses.FACE_NORMAL)

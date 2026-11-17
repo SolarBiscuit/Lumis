@@ -180,11 +180,9 @@ final class HueVolume {
         GL11C.glTexParameteri(GL12C.GL_TEXTURE_3D, GL11C.GL_TEXTURE_WRAP_T, GL11C.GL_REPEAT);
         GL11C.glTexParameteri(GL12C.GL_TEXTURE_3D, GL12C.GL_TEXTURE_WRAP_R, GL11C.GL_REPEAT);
         // Texture x/y/z = world x/y/z, so the shader samples (x, y, z) / (sizeXZ, sizeY, sizeXZ).
-        ByteBuffer zeros = MemoryUtil.memCalloc(xz * y * xz * 4);
         beginUnpack();
-        GL12C.glTexImage3D(GL12C.GL_TEXTURE_3D, 0, GL11C.GL_RGBA8, xz, y, xz, 0, GL11C.GL_RGBA, GL11C.GL_UNSIGNED_BYTE, zeros);
+        allocateZeroed3D(texture, GL11C.GL_RGBA8, GL11C.GL_RGBA, 4);
         endUnpack();
-        MemoryUtil.memFree(zeros);
         GL11C.glBindTexture(GL12C.GL_TEXTURE_3D, previous);
         GL13C.glActiveTexture(previousUnit);
         GpuResources.textureBytes(texture, (long) xz * y * xz * 4);
@@ -356,7 +354,9 @@ final class HueVolume {
             }
             Arrays.fill(job.layers, null);
             int slot = job.slot;
-            if (budget > 0 && owner != null && generation[slot] == job.generation) {
+            // 0.13.2: a job scheduled before the volume was released and made smaller (colour quality lowered) can
+            // come back with a slot past the new arrays; it was read before its generation was compared, and threw.
+            if (budget > 0 && owner != null && slot < generation.length && generation[slot] == job.generation) {
                 boolean zero = !job.lit;
                 if (!zero || nonZero[slot]) {
                     if (uploaded == 0) {
@@ -769,6 +769,26 @@ final class HueVolume {
         job.dark = anyDark && lit;
     }
 
+    /**
+     * Allocates the bound 3D texture ({@code sizeXZ × sizeY × sizeXZ}) filled with zeros (0.13.2). On GL 4.4+ the driver
+     * clears it; otherwise one zero buffer of 16 depth layers is uploaded slab by slab. Before, a zeroed buffer of the
+     * whole volume was allocated each time (32 MB of native memory for the colour volume on HIGH). Inside an upload
+     * batch (tight unpacking, no unpack buffer bound).
+     */
+    private static void allocateZeroed3D(int tex, int internalFormat, int format, int bytesPerTexel) {
+        GL12C.glTexImage3D(GL12C.GL_TEXTURE_3D, 0, internalFormat, sizeXZ, sizeY, sizeXZ, 0, format,
+                GL11C.GL_UNSIGNED_BYTE, (ByteBuffer) null);
+        if (com.solarbiscuit.atmosphera.lib.gpu.GlCaps.atLeast(4, 4)) {
+            org.lwjgl.opengl.GL44C.glClearTexImage(tex, 0, format, GL11C.GL_UNSIGNED_BYTE, (ByteBuffer) null);
+            return;
+        }
+        ByteBuffer zeros = MemoryUtil.memCalloc(sizeXZ * sizeY * 16 * bytesPerTexel);
+        for (int z = 0; z < sizeXZ; z += 16) {
+            GL12C.glTexSubImage3D(GL12C.GL_TEXTURE_3D, 0, 0, 0, z, sizeXZ, sizeY, 16, format, GL11C.GL_UNSIGNED_BYTE, zeros);
+        }
+        MemoryUtil.memFree(zeros);
+    }
+
     /** The darkness volume (0.8.1): same size and wrapping as the colour volume, one byte per block, zeros. */
     private static void allocateDim() {
         dimTexture = GpuResources.texture("Lumis light darkness");
@@ -781,11 +801,8 @@ final class HueVolume {
         GL11C.glTexParameteri(GL12C.GL_TEXTURE_3D, GL11C.GL_TEXTURE_WRAP_S, GL11C.GL_REPEAT);
         GL11C.glTexParameteri(GL12C.GL_TEXTURE_3D, GL11C.GL_TEXTURE_WRAP_T, GL11C.GL_REPEAT);
         GL11C.glTexParameteri(GL12C.GL_TEXTURE_3D, GL12C.GL_TEXTURE_WRAP_R, GL11C.GL_REPEAT);
-        ByteBuffer zeros = MemoryUtil.memCalloc(sizeXZ * sizeY * sizeXZ);
         // The caller (drainDone) has its upload batch open: tight unpacking is already set.
-        GL12C.glTexImage3D(GL12C.GL_TEXTURE_3D, 0, GL30C.GL_R8, sizeXZ, sizeY, sizeXZ, 0, GL11C.GL_RED,
-                GL11C.GL_UNSIGNED_BYTE, zeros);
-        MemoryUtil.memFree(zeros);
+        allocateZeroed3D(dimTexture, GL30C.GL_R8, GL11C.GL_RED, 1);
         GL11C.glBindTexture(GL12C.GL_TEXTURE_3D, previous);
         GL13C.glActiveTexture(previousUnit);
         GpuResources.textureBytes(dimTexture, (long) sizeXZ * sizeY * sizeXZ);

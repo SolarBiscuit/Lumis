@@ -1,5 +1,8 @@
 package com.solarbiscuit.atmosphera.lumis.atmosphere;
 
+import static com.solarbiscuit.atmosphera.lib.util.AtmosMath.lerp;
+import static com.solarbiscuit.atmosphera.lib.util.AtmosMath.smoothstep;
+
 import com.solarbiscuit.atmosphera.lib.client.AtmosClient;
 import com.solarbiscuit.atmosphera.lib.feature.AtmosFeature;
 import com.solarbiscuit.atmosphera.lib.feature.Capability;
@@ -174,7 +177,9 @@ public final class LightShafts {
             WAVE_OMEGA[j] = Math.max(1, Math.round(k * WAVE_SPEED / hour)) * hour;
         }
     }
-    private static long lastNanos;
+    /** 0.13.3: real time between frames (AtmospheraLib's RealClock). */
+    private static final com.solarbiscuit.atmosphera.lib.wind.RealClock CLOCK =
+            new com.solarbiscuit.atmosphera.lib.wind.RealClock(0.25f);
 
     private LightShafts() {
     }
@@ -216,8 +221,7 @@ public final class LightShafts {
             return;
         }
         long now = System.nanoTime();
-        float dt = lastNanos == 0 ? 0f : Math.min(0.25f, (now - lastNanos) / 1e9f);
-        lastNanos = now;
+        float dt = CLOCK.step();
         Vec3 camera = mc.gameRenderer.getMainCamera().getPosition();
         BlockPos eye = EYE.set(Mth.floor(camera.x), Mth.floor(camera.y), Mth.floor(camera.z));
         float target = level.getBrightness(LightLayer.SKY, eye) / 15f;
@@ -344,7 +348,7 @@ public final class LightShafts {
             low = RenderTargets.create("Lumis light shafts", divisor, GL30C.GL_RGBA16F, false);
             rayA = RenderTargets.create("Lumis sun rays A", divisor, GL30C.GL_R16F, true);
             rayB = RenderTargets.create("Lumis sun rays B", divisor, GL30C.GL_R16F, true);
-            lowDepth = RenderTargets.create("Lumis light shaft depth", divisor, GL30C.GL_R32F, false);
+            lowDepth = RenderTargets.create("Lumis light shaft depth", divisor, GL30C.GL_RG32F, false);
             lowDivisor = divisor;
         }
         if (!low.ensure(scene)) {
@@ -385,10 +389,15 @@ public final class LightShafts {
         FrameUniforms.update(AtmosClient.frame());
         GlStateSnapshot saved = GlStateSnapshot.save();
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            // 1. Low-resolution light.
-            low.bindWrite();
             GL13C.glActiveTexture(GL13C.GL_TEXTURE12);
             GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, scene.depthTexture());
+            if (!lowDepth.ensure(scene)) {
+                return;
+            }
+            // 0.13.1 (L4): the low-resolution depth first; the march, the resolve and the composite read it.
+            runDepthDown(divisor);
+            // 1. Low-resolution light.
+            low.bindWrite();
             if (volumetric) {
                 GpuTimers.begin("lumis_shafts_march");
                 GL13C.glActiveTexture(GL13C.GL_TEXTURE13);
@@ -401,6 +410,22 @@ public final class LightShafts {
                 GL13C.glActiveTexture(GL13C.GL_TEXTURE10);
                 GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, com.solarbiscuit.atmosphera.lib.world.CloudCover.shadowTexture());
                 GL20C.glUniform1i(p.u()[19], 10);
+                // 0.11.5: the clouds' on-screen transmittance on unit 9 (sky pixels only; 0 without a cloud mod, not sampled).
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE9);
+                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, com.solarbiscuit.atmosphera.lib.world.CloudCover.transmittanceTexture());
+                GL20C.glUniform1i(p.u()[20], 9);
+                // 0.12.0: the occupancy volume on unit 8 (3D; 0 while off, and lumis_OccCam.w is 0 then).
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE8);
+                GL11C.glBindTexture(GL12C.GL_TEXTURE_3D, com.solarbiscuit.atmosphera.lumis.shadow.OccupancyVolume.texture());
+                GL20C.glUniform1i(p.u()[21], 8);
+                occBound = true;
+                // 0.13.1: the highest caster (L2) and the low-resolution depth on unit 7 (L4).
+                float maxTop = com.solarbiscuit.atmosphera.lib.world.ColumnField.maxTop();
+                GL20C.glUniform4f(p.u()[22], (float) (maxTop - ctx.camera().y), maxTop > -1e8f ? 1f : 0f, 0f, 0f);
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE7);
+                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, lowDepth.texture());
+                GL20C.glUniform1i(p.u()[23], 7);
+                lowBound = true;
                 GL20C.glUniformMatrix4fv(p.u()[2], false, ctx.invViewProjection().get(stack.mallocFloat(16)));
                 // Temporal (0.7.1): half the steps per frame, the history makes up the rest.
                 int marchSteps = temporal ? Math.max(4, quality.steps / 2) : quality.steps;
@@ -455,7 +480,7 @@ public final class LightShafts {
                 GL20C.glUniform4f(p.u()[13], underwater ? 1f : 0f, (float) (surfaceY - ctx.camera().y), WATER_CAUSTICS, 0f);
                 GL20C.glUniform4f(p.u()[14], WATER_ABSORB[0], WATER_ABSORB[1], WATER_ABSORB[2], 0f);
                 if (underwater) {
-                    GL20C.glUniform4fv(p.u()[17], waveTerms(ctx.camera(), level, ctx.partialTick(), stack));
+                    GL20C.glUniform4fv(p.u()[17], baseWaves(ctx.camera(), level, ctx.partialTick(), stack));
                     GL20C.glUniform4f(p.u()[18], WATER_HAZE, WATER_BEAMS, WATER_GAIN, 0f);
                 }
                 GL20C.glUniform1i(p.u()[15], 15);
@@ -490,7 +515,7 @@ public final class LightShafts {
                     GL20C.glUniformMatrix4fv(p.u()[3], false, ctx.invViewProjection().get(stack.mallocFloat(16)));
                     GL20C.glUniformMatrix4fv(p.u()[4], false, VIEW_PROJ.get(stack.mallocFloat(16)));
                     GL20C.glUniform4f(p.u()[5], (float) (surfaceY - ctx.camera().y), 0f, 0f, 0f);
-                    GL20C.glUniform4fv(p.u()[6], waveTerms(ctx.camera(), level, ctx.partialTick(), stack));
+                    GL20C.glUniform4fv(p.u()[6], baseWaves(ctx.camera(), level, ctx.partialTick(), stack));
                 } else {
                     GL20C.glUniform4f(p.u()[2], RADIAL_CORE, RADIAL_FLOOR, 0f, 0f);
                     // Cloud transmittance (lib CloudCover, 0.10.7) on unit 14; 0 without a cloud mod (not sampled).
@@ -562,6 +587,10 @@ public final class LightShafts {
                 GL20C.glUniform1i(p.u()[2], 12);
                 GL20C.glUniformMatrix4fv(p.u()[3], false, ctx.invViewProjection().get(stack.mallocFloat(16)));
                 GL20C.glUniform4i(p.u()[4], divisor, history.valid() ? 1 : 0, 0, 0);
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE11);
+                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, lowDepth.texture());
+                GL20C.glUniform1i(p.u()[5], 11);
+                resolveLowBound = true;
                 ctx.bindReproject(resolveReproject, stack);
                 GlslPrograms.drawFullscreen();
                 lightOut = target;
@@ -569,26 +598,11 @@ public final class LightShafts {
                 GpuTimers.end("lumis_shafts_resolve");
             }
 
-            // 1c. Low-resolution view depth for the composite's weights (0.8.15).
-            if (!lowDepth.ensure(scene)) {
-                return;
-            }
-            {
-                GpuTimers.begin("lumis_shafts_depthdown");
-                GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
-                GL11C.glDisable(GL11C.GL_BLEND);
-                lowDepth.bindWrite();
-                Program p = depthDown;
-                GL20C.glUseProgram(p.id());
-                GL20C.glUniform1i(p.u()[0], 12);
-                GL20C.glUniform4i(p.u()[1], divisor, 0, 0, 0);
-                GlslPrograms.drawFullscreen();
-                // Unit 15's 2D target (the column field under water is done by now); unbound in the finally.
-                GL13C.glActiveTexture(GL13C.GL_TEXTURE15);
-                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, lowDepth.texture());
-                columnBound = true;
-                GpuTimers.end("lumis_shafts_depthdown");
-            }
+            // 1c. The low-resolution view depth (made first, 0.13.1) for the composite's weights (0.8.15).
+            // Unit 15's 2D target (the column field under water is done by now); unbound in the finally.
+            GL13C.glActiveTexture(GL13C.GL_TEXTURE15);
+            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, lowDepth.texture());
+            columnBound = true;
 
             // 2. Composite into the scene colour (its depth stays sampleable: this framebuffer has no depth).
             GpuTimers.begin("lumis_shafts_composite");
@@ -625,12 +639,29 @@ public final class LightShafts {
             }
             GpuTimers.end("lumis_shafts_composite");
         } finally {
+            GL13C.glActiveTexture(GL13C.GL_TEXTURE9);
+            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
             GL13C.glActiveTexture(GL13C.GL_TEXTURE10);
             GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
             if (sceneBound) {
                 sceneBound = false;
                 GL13C.glActiveTexture(GL13C.GL_TEXTURE14);
                 GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
+            }
+            if (lowBound) {
+                lowBound = false;
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE7);
+                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
+            }
+            if (resolveLowBound) {
+                resolveLowBound = false;
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE11);
+                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
+            }
+            if (occBound) {
+                occBound = false;
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE8);
+                GL11C.glBindTexture(GL12C.GL_TEXTURE_3D, 0);
             }
             if (dimBound) {
                 dimBound = false;
@@ -660,21 +691,23 @@ public final class LightShafts {
         String header = GlslPrograms.header460();
         // Torrente's water style slots are in the frame block when Torrente is installed (0.7.2).
         String water = FrameUniforms.glslBlock().contains("torrente_Absorb") ? "#define LUMIS_TORRENTE\n" : "";
-        march = Program.of("Lumis shaft march", header + water + com.solarbiscuit.atmosphera.lib.world.CloudShadowShader.GLSL + ShaftGlsl.MARCH,
+        march = Program.of("Lumis shaft march", header + water + com.solarbiscuit.atmosphera.lib.world.CloudShadowShader.GLSL
+                        + com.solarbiscuit.atmosphera.lib.world.CloudCover.GLSL + ShaftGlsl.MARCH,
                 "u_Depth", "lumis_Horizon", "u_InvViewProj", "u_Info", "u_Light", "u_Medium", "u_Shape",
                 "u_Phase", "u_TintLow", "u_TintHigh", "u_Glow", "u_Hue", "u_Temporal",
-                "u_Water", "u_Absorb", "atmos_ColumnField", "u_HueDim", "u_Waves", "u_Beam", "atmos_CloudShadowMap");
+                "u_Water", "u_Absorb", "atmos_ColumnField", "u_HueDim", "u_Base", "u_Beam", "atmos_CloudShadowMap", "atmos_CloudT",
+                "lumis_OccTex", "u_Tail", "u_LowDepthM");
         rayMask = Program.of("Lumis sun-ray mask", header + com.solarbiscuit.atmosphera.lib.world.CloudCover.GLSL
                 + ShaftGlsl.RAY_MASK, "u_Info", "u_SunPos", "u_Ray", "atmos_CloudT");
         rayMaskWater = Program.of("Lumis Snell-window ray mask", header + ShaftGlsl.RAY_MASK_WATER, "u_Info", "u_SunPos",
-                "u_Ray", "u_InvViewProj", "u_ViewProj", "u_Surface", "u_Waves");
+                "u_Ray", "u_InvViewProj", "u_ViewProj", "u_Surface", "u_Base");
         rayBlur = Program.of("Lumis sun-ray blur", header + water + ShaftGlsl.RAY_BLUR, "u_Info", "u_SunPos", "u_Step",
                 "u_Light", "u_Tint");
         composite = Program.of("Lumis shaft composite", header + ShaftGlsl.COMPOSITE, "u_Low", "u_Depth", "u_Info", "u_Mix",
                 "u_Scene", "u_Tone", "u_LowDepth");
         depthDown = Program.of("Lumis shaft depth", header + ShaftGlsl.DEPTH_DOWN, "u_Depth", "u_Info");
         resolve = Program.of("Lumis shaft resolve", header + ShaftGlsl.RESOLVE, "u_Cur", "u_Hist", "u_Depth",
-                "u_InvViewProj", "u_Info");
+                "u_InvViewProj", "u_Info", "u_LowDepthR");
         if (resolve != null) {
             resolveReproject = com.solarbiscuit.atmosphera.lib.gpu.PostPasses.locateReproject(resolve.id());
         }
@@ -717,45 +750,50 @@ public final class LightShafts {
     private static boolean hueBound;
     private static boolean columnBound;
     private static boolean dimBound;
-    private static boolean sceneBound;
-    /** Share of a pixel's headroom (1 - colour) the shafts may fill at most (0.6.4 soft add). */
-    private static final float TONE_HEADROOM = 0.6f;
+    private static boolean occBound;
+    private static boolean lowBound;
+    private static boolean resolveLowBound;
+
+    /** The low-resolution depth (0.8.15; 0.13.1: r view depth, g window depth), from the scene depth on unit 12. */
+    private static void runDepthDown(int divisor) {
+        GpuTimers.begin("lumis_shafts_depthdown");
+        GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
+        GL11C.glDisable(GL11C.GL_BLEND);
+        lowDepth.bindWrite();
+        Program p = depthDown;
+        GL20C.glUseProgram(p.id());
+        GL20C.glUniform1i(p.u()[0], 12);
+        GL20C.glUniform4i(p.u()[1], divisor, 0, 0, 0);
+        GlslPrograms.drawFullscreen();
+        GpuTimers.end("lumis_shafts_depthdown");
+    }
 
     /**
-     * The 25 caustic terms for this frame (stack memory): (kx, kz, amplitude, phase at the camera). Phases are summed in
-     * double precision from the world camera position and the lib's world clock, so the shader works camera-relative
-     * and the pattern stays put as the camera moves; the drift completes whole cycles per hour, so the clock's hourly
-     * wrap does not jump.
+     * The 5 base caustic waves for this frame (stack memory): (kx, kz, 0, phase at the camera). Phases are summed in double
+     * precision from the world camera position and the lib's world clock, so the shader works camera-relative and the
+     * pattern stays put as the camera moves; the drift completes whole cycles per hour, so the clock's hourly wrap does
+     * not jump. 0.13.1 (L1): the shader builds the 25 terms of the squared sum from these (it took the 25 terms).
      */
-    private static java.nio.FloatBuffer waveTerms(Vec3 camera, ClientLevel level, float partialTick, MemoryStack stack) {
+    private static java.nio.FloatBuffer baseWaves(Vec3 camera, ClientLevel level, float partialTick, MemoryStack stack) {
         double held = com.solarbiscuit.atmosphera.lib.wind.AtmosClock.overrideSeconds();
         double t = Double.isNaN(held)
                 ? com.solarbiscuit.atmosphera.lib.wind.AtmosClock.worldSeconds(level, partialTick) % 3600.0 : held;
         for (int j = 0; j < WAVES; j++) {
             WAVE_PHASE[j] = WAVE_KX[j] * camera.x + WAVE_KZ[j] * camera.z - WAVE_OMEGA[j] * t + 1.7 * j;
         }
-        java.nio.FloatBuffer out = stack.mallocFloat(WAVE_TERMS * 4);
-        float self = 1f / WAVES;
-        float pair = 2f / WAVES;
+        java.nio.FloatBuffer out = stack.mallocFloat(WAVES * 4);
         for (int j = 0; j < WAVES; j++) {
-            putTerm(out, 2 * WAVE_KX[j], 2 * WAVE_KZ[j], self, 2 * WAVE_PHASE[j]);
-        }
-        for (int i = 0; i < WAVES; i++) {
-            for (int j = i + 1; j < WAVES; j++) {
-                putTerm(out, WAVE_KX[i] + WAVE_KX[j], WAVE_KZ[i] + WAVE_KZ[j], pair, WAVE_PHASE[i] + WAVE_PHASE[j]);
-                putTerm(out, WAVE_KX[i] - WAVE_KX[j], WAVE_KZ[i] - WAVE_KZ[j], pair, WAVE_PHASE[i] - WAVE_PHASE[j]);
-            }
+            putTerm(out, WAVE_KX[j], WAVE_KZ[j], 0f, WAVE_PHASE[j]);
         }
         return out.flip();
     }
+    private static boolean sceneBound;
+    /** Share of a pixel's headroom (1 - colour) the shafts may fill at most (0.6.4 soft add). */
+    private static final float TONE_HEADROOM = 0.6f;
 
     private static void putTerm(java.nio.FloatBuffer out, double kx, double kz, float amplitude, double phase) {
         double tau = 2.0 * Math.PI;
         out.put((float) kx).put((float) kz).put(amplitude).put((float) (phase - Math.floor(phase / tau) * tau));
-    }
-
-    private static float lerp(float a, float b, float t) {
-        return a + (b - a) * t;
     }
 
     /** A tint (r = 1 unless given) mixed with white by {@code amount}, scaled to luminance 1, with w. */
@@ -771,11 +809,6 @@ public final class LightShafts {
         GL20C.glUniform4f(location, tr / lum, tg / lum, tb / lum, w);
     }
 
-    private static float smoothstep(float a, float b, float x) {
-        float t = Math.max(0f, Math.min(1f, (x - a) / (b - a)));
-        return t * t * (3f - 2f * t);
-    }
-
     /** A compiled program and its uniform locations, in the order they were named. */
     private record Program(int id, int[] u) {
         static Program of(String name, String fragment, String... uniforms) {
@@ -783,11 +816,7 @@ public final class LightShafts {
             if (id == 0) {
                 return null;
             }
-            int[] locations = new int[uniforms.length];
-            for (int i = 0; i < uniforms.length; i++) {
-                locations[i] = GL20C.glGetUniformLocation(id, uniforms[i]);
-            }
-            return new Program(id, locations);
+            return new Program(id, com.solarbiscuit.atmosphera.lib.gpu.PostProgram.locate(id, uniforms));
         }
     }
 }

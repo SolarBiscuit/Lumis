@@ -28,11 +28,15 @@ public final class SunModel {
     public static final float[] SUN = {1f, 1f, 1f};
     public static final float[] SHADE = {1f, 1f, 1f};
     public static final float[] SKY = {1f, 1f, 1f};
-    /** 0.10.11: lightning inside the clouds now (the lib's CloudCover.flash, Stratos), 0..1. */
+    /** 0.10.11: lightning inside the clouds now (the lib's CloudCover.flash, Atmosphera), 0..1. */
     public static float flash;
-    /** 0.10.11: the moon's tint during a lunar eclipse (the lib's SkySource.moonTint, Stratos's blood moon). */
+    /** 0.10.11: the moon's tint during a lunar eclipse (the lib's SkySource.moonTint, Atmosphera's blood moon). */
     private static final float[] MOON_TINT = new float[3];
-    /** 0.11.1: light a sky event adds to the night (the lib's SkySource.nightLight: Stratos's nebulae). */
+    /** 0.13.0: light a daytime sky event adds (SkySource.dayLight) and its share 0..1 this frame. */
+    private static final float[] DAY_LIGHT = new float[3];
+    private static float dayShare;
+    private static final float[] SKY_SUN = new float[3];
+    /** 0.11.1: light a sky event adds to the night (the lib's SkySource.nightLight: Atmosphera's nebulae). */
     private static final float[] NIGHT_LIGHT = new float[3];
 
     private SunModel() {
@@ -61,13 +65,25 @@ public final class SunModel {
             dirX = -sx;
             dirY = -sy;
             dirZ = -sz;
-            light = smoothstep(SIN_2, SIN_8, -sy) * LumisConfig.moon.get().floatValue();
+            // 0.13.0: the moon's light follows its phase, full at full moon and none at new moon (the moonlit faces,
+            // their shadows and the moon's light shafts; the night sky's own light stays in the lightmap).
+            light = smoothstep(SIN_2, SIN_8, -sy) * LumisConfig.moon.get().floatValue() * level.getMoonBrightness();
         }
         // 0.10.11: during a lunar eclipse the moonlight sinks with the moon's brightness and turns copper red.
         boolean eclipse = sy < 0f && com.solarbiscuit.atmosphera.lib.world.SkySource.moonTint(MOON_TINT);
         float eclipseLum = eclipse ? 0.2126f * MOON_TINT[0] + 0.7152f * MOON_TINT[1] + 0.0722f * MOON_TINT[2] : 1f;
         if (eclipse) {
             light *= Mth.clamp(eclipseLum, 0f, 1f);
+        }
+        // 0.13.0: a daytime sky event (a bright halo, sun dogs, light pillars; lib 0.10.2 SkySource.dayLight) adds a
+        // little light and its colour, at most 15%.
+        dayShare = 0f;
+        if (sy > 0f && com.solarbiscuit.atmosphera.lib.world.SkySource.dayLight(DAY_LIGHT)) {
+            float dl = 0.2126f * DAY_LIGHT[0] + 0.7152f * DAY_LIGHT[1] + 0.0722f * DAY_LIGHT[2];
+            if (dl > 1e-4f) {
+                dayShare = Mth.clamp(dl, 0f, 1f);
+                light *= 1f + 0.15f * dayShare;
+            }
         }
         strength = profile.sun() ? light * weather : 0f;
 
@@ -78,6 +94,19 @@ public final class SunModel {
 
         set(SUN, 1.0f, 0.94f, 0.85f); // 0.11.1: a little more orange (was 0.97, 0.92)
         mixInto(SUN, 1.0f, 0.84f, 0.66f, golden); // 0.11.1: was 0.88, 0.74
+        // 0.11.5: with a sky mod that models sunlight (Atmosphera 0.12, lib 0.10.1), the sun's colour at the camera from
+        // its atmosphere, so the ground, the shafts and the clouds share one sunset colour. Kept a little whiter than
+        // the raw colour (the eye adapts); the night still turns to moonlight below.
+        var camera = net.minecraft.client.Minecraft.getInstance().gameRenderer.getMainCamera();
+        if (sy > -0.06f && com.solarbiscuit.atmosphera.lib.world.SkySource.sunColor((float) camera.getPosition().y, SKY_SUN)
+                && Math.max(SKY_SUN[0], Math.max(SKY_SUN[1], SKY_SUN[2])) > 0.01f) {
+            normalise(SKY_SUN);
+            mixInto(SUN, SKY_SUN[0], SKY_SUN[1], SKY_SUN[2], 0.85f);
+        }
+        if (dayShare > 0f) {
+            float dl = 0.2126f * DAY_LIGHT[0] + 0.7152f * DAY_LIGHT[1] + 0.0722f * DAY_LIGHT[2];
+            mixInto(SUN, DAY_LIGHT[0] / dl, DAY_LIGHT[1] / dl, DAY_LIGHT[2] / dl, 0.25f * dayShare);
+        }
         mixInto(SUN, 0.80f, 0.88f, 1.10f, night);
         normalise(SUN);
 

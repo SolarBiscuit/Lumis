@@ -18,6 +18,14 @@ public abstract class EntityRenderDispatcherMixin {
     @ModifyVariable(method = "render", at = @At("HEAD"), argsOnly = true)
     private MultiBufferSource lumis$tint(MultiBufferSource buffers) {
         Entity entity = ColoredLight.takeEntity();
-        return entity == null ? buffers : ColoredLight.tintEntity(buffers, entity);
+        MultiBufferSource out = entity == null ? buffers : ColoredLight.tintEntity(buffers, entity);
+        // 0.13.2: whatever this entity draws through the dispatchers uses the next tint instance.
+        com.solarbiscuit.atmosphera.lumis.color.TintedBuffers.enter();
+        return out;
+    }
+
+    @org.spongepowered.asm.mixin.injection.Inject(method = "render", at = @At("RETURN"))
+    private void lumis$drawn(org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
+        com.solarbiscuit.atmosphera.lumis.color.TintedBuffers.exit();
     }
 }

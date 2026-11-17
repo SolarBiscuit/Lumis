@@ -33,7 +33,8 @@ public final class WetSheen {
     private static float wetness;
     /** Rain falling at the camera now (0 in snow, deserts or with no rain), 0..1. */
     private static float rainHere;
-    private static long lastNanos;
+    private static final com.solarbiscuit.atmosphera.lib.wind.RealClock CLOCK =
+            new com.solarbiscuit.atmosphera.lib.wind.RealClock(0.25f);
 
     private WetSheen() {
     }
@@ -64,17 +65,15 @@ public final class WetSheen {
         if (feature == null || !feature.isActive() || level == null) {
             wetness = 0f;
             rainHere = 0f;
-            lastNanos = 0;
+            CLOCK.reset();
             return;
         }
-        long now = System.nanoTime();
-        float dt = lastNanos == 0 ? 0f : Math.min(0.25f, (now - lastNanos) / 1e9f);
-        lastNanos = now;
+        float dt = CLOCK.step();
         Vec3 camera = mc.gameRenderer.getMainCamera().getPosition();
         POS.set(Mth.floor(camera.x), Mth.floor(camera.y), Mth.floor(camera.z));
         float rain = level.getRainLevel(mc.getFrameTime());
         // Rain, not snow or dry biomes, where the camera is (the precipitation test is per biome and height).
-        boolean rains = rain > 0f && level.getBiome(POS).value().getPrecipitationAt(POS) == Biome.Precipitation.RAIN;
+        boolean rains = rain > 0f && com.solarbiscuit.atmosphera.lib.world.Weather.rainsAt(level, POS);
         rainHere = rains ? rain : 0f;
         float target = rainHere;
         wetness += target > wetness ? Math.min(target - wetness, WET_RATE * dt) : Math.max(target - wetness, -DRY_RATE * dt);

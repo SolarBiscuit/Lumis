@@ -1,5 +1,7 @@
 package com.solarbiscuit.atmosphera.lumis.color;
 
+import static com.solarbiscuit.atmosphera.lib.util.AtmosMath.smoothstep;
+
 import com.solarbiscuit.atmosphera.lib.feature.AtmosFeature;
 import com.solarbiscuit.atmosphera.lib.feature.Capability;
 import com.solarbiscuit.atmosphera.lib.gpu.FrameUniforms;
@@ -57,8 +59,18 @@ public final class ColoredLight {
     }
 
     private static final EmitterIndex.Listener CHANGED = HueVolume::markAround;
-    private static boolean running;
+    /** Volatile (0.13.2): read by light-update callbacks that may come from another thread. */
+    private static volatile boolean running;
     private static ClientLevel runningLevel;
+    /**
+     * 0.13.2: block-light changes reported off the render thread (a light-engine replacement running its own workers),
+     * handed to the render thread instead of writing the colour volume's dirty set from another thread.
+     */
+    private static final java.util.concurrent.ConcurrentLinkedQueue<long[]> OFF_THREAD_LIGHT =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
+    /** 0.13.2: distant emitters that got their colour late (see {@link EmitterColors#drainDeferred}). */
+    private static boolean farRecolourDue;
+    private static long farRecolourQuietAt;
     /** 0.9.0: light colours changed (a resource reload with other pack colours): recolour on the next frame. */
     private static volatile boolean recolourPending;
 
@@ -118,6 +130,8 @@ public final class ColoredLight {
         MinecraftForge.EVENT_BUS.addListener(ColoredLight::onChunkLoad);
         MinecraftForge.EVENT_BUS.addListener(ColoredLight::onChunkUnload);
         MinecraftForge.EVENT_BUS.addListener(ColoredLight::onLogin);
+        // 0.13.2: leaving a level drops it at once (the volumes and the last entity held it until the next world).
+        com.solarbiscuit.atmosphera.lib.client.AtmosClient.onLeaveLevel(ColoredLight::leaveLevel);
         // 0.9.0: light colours from resource packs (assets/lumis/light_colors/*.json).
         net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext.get().getModEventBus().addListener(
                 (net.minecraftforge.client.event.RegisterClientReloadListenersEvent e) -> e.registerReloadListener(new PackColors()));
@@ -174,6 +188,7 @@ public final class ColoredLight {
         }
         Quality quality = LumisConfig.colorQuality.get();
         HueVolume.ensure(quality.xz, quality.y);
+        TintedBuffers.newFrame();
         if (!running) {
             running = true;
             runningLevel = level;
@@ -222,6 +237,29 @@ public final class ColoredLight {
                     Mth.floor(mc.gameRenderer.getMainCamera().getPosition().z));
         }
         EmitterIndex.drain(level, CHANGED);
+        long[] light;
+        while ((light = OFF_THREAD_LIGHT.poll()) != null) {
+            int sx = SectionPos.x(light[0]);
+            int sy = SectionPos.y(light[0]);
+            int sz = SectionPos.z(light[0]);
+            if (light[1] != 0) {
+                HueVolume.markAround(sx, sy, sz);
+            } else {
+                HueVolume.markDirty(sx, sy, sz);
+            }
+        }
+        // 0.13.2: states NeoVoxy's threads met before their colour was known were drawn neutral in the LODs; once
+        // they are classified here and the stream has been quiet for 2 s, the LODs are rebuilt once to report again.
+        long nowNs = System.nanoTime();
+        if (EmitterColors.drainDeferred(64) > 0) {
+            farRecolourDue = true;
+            farRecolourQuietAt = nowNs + 2_000_000_000L;
+        }
+        if (farRecolourDue && nowNs - farRecolourQuietAt > 0 && FarHue.allocated()) {
+            farRecolourDue = false;
+            com.solarbiscuit.atmosphera.lib.compat.voxy.VoxyBridge.requestRendererRebuild(
+                    "Lumis coloured light: distant emitters got their colour");
+        }
         Vec3 cam = mc.gameRenderer.getMainCamera().getPosition();
         HueVolume.update(level, Mth.floor(cam.x), Mth.floor(cam.y), Mth.floor(cam.z));
         DynamicHue.update(mc, level, cam);
@@ -263,7 +301,7 @@ public final class ColoredLight {
         if (!running || runningLevel == null || buffers instanceof TintedBuffers) {
             return buffers;
         }
-        return tintAt(x, y, z, RGB) ? TintedBuffers.INSTANCE.reset(buffers, RGB[0], RGB[1], RGB[2]) : buffers;
+        return tintAt(x, y, z, RGB) ? TintedBuffers.current().reset(buffers, RGB[0], RGB[1], RGB[2]) : buffers;
     }
 
     private static final float[] RGB = new float[3];
@@ -287,7 +325,7 @@ public final class ColoredLight {
         float staticLevel = 0f;
         float darkW = 0f;
         if (HueVolume.sample(x, y, z, SAMPLE)) {
-            float c = smooth(0.02f, 0.4f, SAMPLE[2]);
+            float c = smoothstep(0.02f, 0.4f, SAMPLE[2]);
             float w = c * SAMPLE[3];
             acc0 += SAMPLE[0] * w;
             acc1 += SAMPLE[1] * w;
@@ -388,11 +426,6 @@ public final class ColoredLight {
         return f / (4f - 3f * f);
     }
 
-    private static float smooth(float a, float b, float x) {
-        float t = Math.max(0f, Math.min(1f, (x - a) / (b - a)));
-        return t * t * (3f - 2f * t);
-    }
-
     /** From the block-update mixin (render thread). */
     public static void onBlockChanged(BlockPos pos, BlockState oldState, BlockState newState) {
         if (running && runningLevel != null) {
@@ -403,6 +436,10 @@ public final class ColoredLight {
     /** Block light of a section changed (client light engine), or a light packet arrived for it. */
     public static void onLightChanged(int sx, int sy, int sz, boolean withNeighbours) {
         if (!running) {
+            return;
+        }
+        if (!com.mojang.blaze3d.systems.RenderSystem.isOnRenderThread()) {
+            OFF_THREAD_LIGHT.add(new long[]{SectionPos.asLong(sx, sy, sz), withNeighbours ? 1L : 0L});
             return;
         }
         if (withNeighbours) {
@@ -440,6 +477,27 @@ public final class ColoredLight {
     private static float cfgSaturation;
     private static float cfgDark;
     static boolean cfgParticles;
+
+    /** The client left a level (lib 0.10.3 hook): stop and drop everything that belongs to it. Main thread. */
+    private static void leaveLevel() {
+        pendingEntity = null;
+        OFF_THREAD_LIGHT.clear();
+        farRecolourDue = false;
+        DynamicHue.clear();
+        if (running) {
+            running = false;
+            runningLevel = null;
+            EmitterIndex.clear();
+            FarHue.setWanted(false);
+            FarHue.clear();
+            if (!Lumis.stopping) {
+                // At shutdown the library has already freed every GL object.
+                HueVolume.release();
+                FarHue.release();
+            }
+        }
+        runningLevel = null;
+    }
 
     private static void onLogin(ClientPlayerNetworkEvent.LoggingIn event) {
         // Block-state ids may differ per server.

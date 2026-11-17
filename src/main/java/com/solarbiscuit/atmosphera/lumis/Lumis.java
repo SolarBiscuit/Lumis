@@ -34,6 +34,8 @@ public final class Lumis {
         LumisConfig.register();
         LightFeatures.register();
         SunShadows.register();
+        com.solarbiscuit.atmosphera.lumis.shadow.OccupancyVolume.register();
+        com.solarbiscuit.atmosphera.lumis.glow.OreGlow.register();
         LightShafts.register();
         com.solarbiscuit.atmosphera.lumis.color.ColoredLight.register();
         com.solarbiscuit.atmosphera.lumis.weather.WetSheen.register();
@@ -61,8 +63,10 @@ public final class Lumis {
         SunModel.update(mc.level, event.renderTickTime);
         LightmapGrader.checkDirty(mc);
         SunShadows.update(mc);
+        com.solarbiscuit.atmosphera.lumis.shadow.OccupancyVolume.update(mc, SunShadows.ready());
         LightShafts.update(mc);
         com.solarbiscuit.atmosphera.lumis.color.ColoredLight.update(mc);
         com.solarbiscuit.atmosphera.lumis.weather.WetSheen.update(mc);
+        com.solarbiscuit.atmosphera.lumis.post.LensEffects.update();
     }
 }

@@ -12,7 +12,6 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
-import net.minecraftforge.fml.ModList;
 
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
@@ -56,7 +55,7 @@ public final class DynamicHue {
     private static boolean available() {
         if (!probed) {
             probed = true;
-            if (ModList.get().isLoaded("cheaplighting")) {
+            if (com.solarbiscuit.atmosphera.lib.compat.AtmosCompat.isLoaded("cheaplighting")) {
                 try {
                     sourceClass = Class.forName("com.misanthropy.cheaplighting.DynamicLightSource");
                     MethodHandles.Lookup lookup = MethodHandles.publicLookup();
@@ -82,6 +81,14 @@ public final class DynamicHue {
     private static final Entity[] CHOSEN = new Entity[MAX];
     private static int chosen;
     private static long nextScan;
+
+    /** 0.13.2: the client left a level: forget its entities (they kept the old world in memory). Main thread. */
+    static void clear() {
+        java.util.Arrays.fill(CHOSEN, null);
+        chosen = 0;
+        count = 0;
+        nextScan = 0L;
+    }
     /** Full entity scans run at most this often; positions of the chosen sources are still read every frame. */
     private static final long SCAN_INTERVAL_NS = 50_000_000L;
 

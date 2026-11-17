@@ -14,31 +14,7 @@ final class WetGlsl {
     static final String FRAG_DECL = """
             #ifndef LUMIS_WET_DECL
             #define LUMIS_WET_DECL
-            vec2 lumis_wetHash(vec2 lumisCell) {
-                uvec2 lumisQ = uvec2(ivec2(lumisCell)) * uvec2(1597334673u, 3812015801u);
-                uint lumisN = (lumisQ.x ^ lumisQ.y) * 1597334673u;
-                return vec2(uvec2(lumisN, lumisN * 0x2c1b3c6du) >> 8u) / 16777216.0;
-            }
-            // Slope (d/dx, d/dz) of the rain rings at a world position.
-            vec2 lumis_rainRings(vec2 lumisXZ) {
-                vec2 lumisSum = vec2(0.0);
-                for (int lumisL = 0; lumisL < 2; lumisL++) {
-                    vec2 lumisQ = lumisXZ * 2.0 + vec2(0.5 * float(lumisL));
-                    vec2 lumisCell = floor(lumisQ);
-                    vec2 lumisF = fract(lumisQ);
-                    vec2 lumisH = lumis_wetHash(lumisCell + vec2(float(lumisL) * 71.0, 0.0));
-                    vec2 lumisCtr = 0.3 + 0.4 * lumis_wetHash(lumisCell + vec2(13.0, 29.0 + float(lumisL)));
-                    float lumisN = 2400.0 + floor(lumisH.x * 1200.0);
-                    float lumisPh = fract(atmos_Time.y * (lumisN * (1.0 / 3600.0)) + lumisH.y);
-                    vec2 lumisR = lumisF - lumisCtr;
-                    float lumisD = length(lumisR);
-                    float lumisX = (lumisD - lumisPh * 0.3) * 14.0;
-                    float lumisBump = -2.0 * lumisX * exp(-lumisX * lumisX);
-                    float lumisFade = (1.0 - lumisPh) * (1.0 - lumisPh);
-                    lumisSum += lumisR / max(lumisD, 1e-3) * (lumisBump * lumisFade * 0.35);
-                }
-                return lumisSum;
-            }
+            // 0.13.3: the rain rings are AtmospheraLib's atmos_rainRings (0.11.0).
             #endif
             """;
 
@@ -64,7 +40,7 @@ final class WetGlsl {
                             vec3 lumisNr = lumisN;
                             if (lumisN.y > 0.5 && lumis_Wet.y > 0.01 && lumisDist < 24.0) {
                                 float lumisRf = lumis_Wet.y * (1.0 - smoothstep(12.0, 24.0, lumisDist));
-                                vec2 lumisS = lumis_rainRings(lumisRel.xz + atmos_CameraPos.xz) * lumisRf;
+                                vec2 lumisS = atmos_rainRings(lumisRel.xz + atmos_CameraPos.xz) * lumisRf;
                                 lumisNr = normalize(vec3(-lumisS.x, 1.0, -lumisS.y));
                             }
                             float lumisCos = clamp(dot(-lumisV, lumisNr), 0.0, 1.0);

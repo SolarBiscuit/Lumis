@@ -205,6 +205,45 @@ public final class EmitterColors {
     public static synchronized void reset() {
         cache = new int[0];
         torchSprite = null;
+        DEFERRED.clear();
+        DEFERRED_SET.clear();
+    }
+
+    /**
+     * 0.13.2: a state whose colour needs its sprite, first seen off the render thread (NeoVoxy's mesh threads). Sprite
+     * pixels are read only on the render thread: a resource reload there closes the atlas images, so a worker could
+     * read freed memory, and a failed read was cached for good as neutral. Such a state reads neutral, uncached, until
+     * the render thread has classified it ({@link #drainDeferred}).
+     */
+    private static final java.util.concurrent.ConcurrentLinkedQueue<BlockState> DEFERRED =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
+    /** The states in {@link #DEFERRED}, so a state seen in many sections is queued once. */
+    private static final java.util.Set<BlockState> DEFERRED_SET = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final int DEFER = Integer.MIN_VALUE;
+
+    /** Thrown by {@link #image} off the render thread; no stack trace (it is control flow). */
+    private static final class NeedsRenderThread extends RuntimeException {
+        NeedsRenderThread() {
+            super("sprite read off the render thread", null, false, false);
+        }
+    }
+
+    private static final NeedsRenderThread NEEDS_RENDER_THREAD = new NeedsRenderThread();
+
+    /**
+     * Render thread, once per frame: classifies up to {@code max} deferred states (with their sprites) and caches them.
+     * Returns how many came out coloured (their distant LODs were reported neutral and need a rebuild).
+     */
+    static int drainDeferred(int max) {
+        int coloured = 0;
+        BlockState state;
+        for (int i = 0; i < max && (state = DEFERRED.poll()) != null; i++) {
+            DEFERRED_SET.remove(state);
+            if (of(state) != 0) {
+                coloured++;
+            }
+        }
+        return coloured;
     }
 
     /** Packed chroma of a light-emitting state (0 = neutral). Any thread; locks only the first time a state is seen. */
@@ -227,7 +266,8 @@ public final class EmitterColors {
 
     private static synchronized int classifyLocked(BlockState state, int id) {
         if (id <= 0) {
-            return classify(state);
+            int chroma = classify(state);
+            return chroma == DEFER ? 0 : chroma;
         }
         int[] c = cache;
         if (id >= c.length) {
@@ -238,7 +278,14 @@ public final class EmitterColors {
         }
         int cached = c[id];
         if (cached == UNKNOWN) {
-            cached = classify(state) + 1;
+            int chroma = classify(state);
+            if (chroma == DEFER) {
+                if (DEFERRED_SET.add(state)) {
+                    DEFERRED.add(state);
+                }
+                return 0;
+            }
+            cached = chroma + 1;
             c[id] = cached;
         }
         return cached - 1;
@@ -284,6 +331,8 @@ public final class EmitterColors {
         Tint t;
         try {
             t = rule(state);
+        } catch (NeedsRenderThread offThread) {
+            return DEFER;
         } catch (RuntimeException e) {
             t = new Tint(NEUTRAL, "error");
         }
@@ -417,6 +466,9 @@ public final class EmitterColors {
     }
 
     private static NativeImage image(BlockState state) {
+        if (!com.mojang.blaze3d.systems.RenderSystem.isOnRenderThread()) {
+            throw NEEDS_RENDER_THREAD;
+        }
         TextureAtlasSprite sprite = Minecraft.getInstance().getBlockRenderer().getBlockModelShaper().getParticleIcon(state);
         if (sprite == null) {
             return null;

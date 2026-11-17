@@ -60,6 +60,11 @@ public final class DimensionProfiles {
     private DimensionProfiles() {
     }
 
+    /** 0.13.2: the client left a level; the next {@link #get} looks its profile up again. */
+    public static void forgetLevel() {
+        lastLevel = null;
+    }
+
     public static Profile get(Level level) {
         long now = System.currentTimeMillis();
         if (now - checkedAt > 1000) {

@@ -43,6 +43,13 @@ final class EmitterIndex {
     /** Palette id -> emitter word ({@code level << 12 | chroma << 16}, 0 = no light) for the scan stamped {@link #stamp}. */
     private static int[] idWord = new int[256];
     private static int[] idStamp = new int[256];
+    /** 0.13.0: palette ids whose state has a block entity (a holder such as Amendments' wall lantern), this scan. */
+    private static boolean[] idHolder = new boolean[256];
+    /** FOUND entries of holder states in the section being scanned. */
+    private static final int[] HOLDERS = new int[16 * 16 * 16];
+    private static int holderCount;
+    /** 0.13.0: sections to rescan once a placed holder's block entity data has arrived (key, due time in ns). */
+    private static final it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap LATER = new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
     private static int stamp;
     private static final Collect COLLECT = new Collect();
     /** Palette scans still compared with the getBlockState path this session. */
@@ -61,6 +68,7 @@ final class EmitterIndex {
         SECTIONS.clear();
         QUEUE.clear();
         RESCAN.clear();
+        LATER.clear();
         verifyLeft = 64;
     }
 
@@ -91,6 +99,16 @@ final class EmitterIndex {
     /** Rescans sections changed by block changes, then scans queued chunks, within the time budget. Render thread. */
     static void drain(ClientLevel level, Listener listener) {
         long start = System.nanoTime();
+        if (!LATER.isEmpty()) {
+            var it = LATER.long2LongEntrySet().iterator();
+            while (it.hasNext()) {
+                var e = it.next();
+                if (start - e.getLongValue() >= 0L) {
+                    RESCAN.add(e.getLongKey());
+                    it.remove();
+                }
+            }
+        }
         while (!RESCAN.isEmpty() && System.nanoTime() - start < SCAN_BUDGET_NS) {
             long key = RESCAN.removeFirstLong();
             int sx = SectionPos.x(key);
@@ -104,7 +122,7 @@ final class EmitterIndex {
             if (index < 0 || index >= chunk.getSectionsCount()) {
                 continue;
             }
-            scan(chunk.getSection(index), sx, sy, sz);
+            scan(level, chunk.getSection(index), sx, sy, sz);
             listener.emittersChanged(sx, sy, sz);
         }
         while (!QUEUE.isEmpty() && System.nanoTime() - start < SCAN_BUDGET_NS) {
@@ -117,7 +135,7 @@ final class EmitterIndex {
             LevelChunkSection[] sections = chunk.getSections();
             int minSection = chunk.getMinSection();
             for (int i = 0; i < sections.length; i++) {
-                if (scan(sections[i], pos.x, minSection + i, pos.z)) {
+                if (scan(level, sections[i], pos.x, minSection + i, pos.z)) {
                     listener.emittersChanged(pos.x, minSection + i, pos.z);
                 }
             }
@@ -132,17 +150,23 @@ final class EmitterIndex {
         if (oldState.getLightEmission() == 0 && newState.getLightEmission() == 0) {
             return;
         }
-        RESCAN.add(SectionPos.asLong(SectionPos.blockToSectionCoord(pos.getX()),
-                SectionPos.blockToSectionCoord(pos.getY()), SectionPos.blockToSectionCoord(pos.getZ())));
+        long key = SectionPos.asLong(SectionPos.blockToSectionCoord(pos.getX()),
+                SectionPos.blockToSectionCoord(pos.getY()), SectionPos.blockToSectionCoord(pos.getZ()));
+        RESCAN.add(key);
+        if (newState.hasBlockEntity()) {
+            // 0.13.0: a holder's block entity data (what it holds) follows the block change; look again in 0.5 s.
+            LATER.put(key, System.nanoTime() + 500_000_000L);
+        }
     }
 
     /** Rebuilds one section's entry; true when it has emitters. */
-    private static boolean scan(LevelChunkSection section, int sx, int sy, int sz) {
+    private static boolean scan(ClientLevel level, LevelChunkSection section, int sx, int sy, int sz) {
         long key = SectionPos.asLong(sx, sy, sz);
         if (section == null || section.hasOnlyAir() || !section.maybeHas(s -> s.getLightEmission() > 0)) {
             return SECTIONS.remove(key) != null;
         }
         int n;
+        holderCount = 0;
         if (READER.bind(section)) {
             n = scanPalette();
             if (verifyLeft > 0) {
@@ -152,14 +176,17 @@ final class EmitterIndex {
                     SectionReader.disable("emitter scan differed from getBlockState in section " + sx + " " + sy + " " + sz);
                     System.arraycopy(CHECK, 0, FOUND, 0, m);
                     n = m;
+                    holderCount = -1;
                 }
             }
         } else {
             n = scanStates(section, FOUND);
+            holderCount = -1;
         }
         if (n == 0) {
             return SECTIONS.remove(key) != null;
         }
+        heldColours(level, section, sx, sy, sz, n);
         SECTIONS.put(key, Arrays.copyOf(FOUND, n));
         return true;
     }
@@ -171,6 +198,7 @@ final class EmitterIndex {
             int grown = Math.max(size, idStamp.length * 2);
             idStamp = new int[grown];
             idWord = new int[grown];
+            idHolder = new boolean[grown];
             stamp = 0;
         }
         if (++stamp == Integer.MAX_VALUE) {
@@ -188,11 +216,12 @@ final class EmitterIndex {
             return idWord[id];
         }
         BlockState state = READER.valueFor(id);
-        int level = state.getLightEmission();
+        int level = EmitterScale.level(state, state.getLightEmission());
         int word = level <= 0 ? 0 : Math.min(level, 15) << 12 | EmitterColors.of(state) << 16;
         if (id < idStamp.length) {
             idStamp[id] = stamp;
             idWord[id] = word;
+            idHolder[id] = word != 0 && state.hasBlockEntity();
         }
         return word;
     }
@@ -206,6 +235,9 @@ final class EmitterIndex {
         public void accept(int id) {
             int word = wordOf(id);
             if (word != 0) {
+                if (id < idHolder.length && idHolder[id] && idStamp[id] == stamp) {
+                    HOLDERS[holderCount++] = n;
+                }
                 FOUND[n++] = index | word;
             }
             index++;
@@ -219,7 +251,7 @@ final class EmitterIndex {
             for (int z = 0; z < 16; z++) {
                 for (int x = 0; x < 16; x++) {
                     BlockState state = section.getBlockState(x, y, z);
-                    int level = state.getLightEmission();
+                    int level = EmitterScale.level(state, state.getLightEmission());
                     if (level <= 0) {
                         continue;
                     }
@@ -228,5 +260,33 @@ final class EmitterIndex {
             }
         }
         return n;
+    }
+
+    /**
+     * 0.13.0: emitters that hold another block (Amendments' wall lantern holding an Additional Lanterns lantern, any
+     * block entity with {@code getHeldBlock()}) take the held block's light colour instead of their own id's (every
+     * wall lantern was the neutral flame colour). {@code holderCount} -1: the palette path did not run, so every
+     * emitter with a block entity is checked.
+     */
+    private static void heldColours(ClientLevel level, LevelChunkSection section, int sx, int sy, int sz, int n) {
+        if (level == null || holderCount == 0) {
+            return;
+        }
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        int count = holderCount < 0 ? n : holderCount;
+        for (int k = 0; k < count; k++) {
+            int i = holderCount < 0 ? k : HOLDERS[k];
+            int entry = FOUND[i];
+            int local = entry & 0xFFF;
+            int x = local & 15, y = local >> 8, z = (local >> 4) & 15;
+            if (holderCount < 0 && !section.getBlockState(x, y, z).hasBlockEntity()) {
+                continue;
+            }
+            pos.set(sx * 16 + x, sy * 16 + y, sz * 16 + z);
+            BlockState held = HeldBlocks.held(level.getBlockEntity(pos));
+            if (held != null && held.getLightEmission() > 0) {
+                FOUND[i] = (entry & 0xFFFF) | EmitterColors.of(held) << 16;
+            }
+        }
     }
 }

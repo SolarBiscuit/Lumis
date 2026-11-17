@@ -49,6 +49,81 @@ public final class ShadowGlsl {
             }
             """;
 
+    /**
+     * 0.12.0: the near-field occupancy walk, {@code lumis_occHit}. Needs {@code uniform usampler3D lumis_OccTex} and the
+     * lumis_Occ* frame slots ({@link OccupancyVolume}).
+     */
+    public static final String OCC = """
+            // Walks the occupancy volume (1 bit per block round the camera) from camera-relative q along dir, up to reach
+            // blocks or the window's edge, cell by cell (Amanatides-Woo). True when it meets a block that stops sunlight;
+            // gone: how far it went (-1 when q lies outside the window). The start block itself is not tested.
+            bool lumis_occHit(vec3 q, vec3 dir, float reach, out float gone) {
+                vec3 p = q + lumis_OccCam.xyz;
+                ivec3 cell = ivec3(floor(p));
+                ivec3 lo = ivec3(lumis_OccMin.xyz);
+                ivec3 hi = lo + ivec3(128, 64, 128);
+                gone = -1.0;
+                if (any(lessThan(cell, lo)) || any(greaterThanEqual(cell, hi))) return false;
+                ivec3 stp = ivec3(sign(dir));
+                vec3 inv = 1.0 / max(abs(dir), vec3(1e-6));
+                vec3 tMax = (vec3(cell) + max(vec3(stp), vec3(0.0)) - p) * sign(dir) * inv;
+                tMax = mix(tMax, vec3(1e9), lessThan(abs(dir), vec3(1e-6)));
+                vec3 tDelta = inv;
+                ivec3 base = ivec3(lumis_OccMod.xyz);
+                ivec3 lastWord = ivec3(-1);
+                uint word = 0u;
+                gone = 0.0;
+                for (int i = 0; i < 64; i++) {
+                    float t;
+                    if (tMax.x < tMax.y && tMax.x < tMax.z) {
+                        t = tMax.x; cell.x += stp.x; tMax.x += tDelta.x;
+                    } else if (tMax.y < tMax.z) {
+                        t = tMax.y; cell.y += stp.y; tMax.y += tDelta.y;
+                    } else {
+                        t = tMax.z; cell.z += stp.z; tMax.z += tDelta.z;
+                    }
+                    gone = t;
+                    if (t > reach || any(lessThan(cell, lo)) || any(greaterThanEqual(cell, hi))) return false;
+                    ivec3 m = (base + cell) & ivec3(127, 63, 127);
+                    ivec3 w = ivec3(m.x >> 2, m.y >> 1, m.z >> 2);
+                    if (w != lastWord) {
+                        lastWord = w;
+                        word = texelFetch(lumis_OccTex, w, 0).r;
+                    }
+                    if ((word & (1u << uint((m.x & 3) + ((m.z & 3) << 2) + ((m.y & 1) << 4)))) != 0u) return true;
+                }
+                return false;
+            }
+            """;
+
+    /**
+     * 0.12.0: {@code lumis_occRefine(q, v0, reach)}, after {@link #VIS_POINT} and {@link #OCC}: where the horizon map
+     * shades a point (v0 under 1), the walk towards the sun decides. A block within reach keeps v0; a clear path takes
+     * the horizon map's answer where the walk ended (beyond the near blockers), never darker than v0. So it only
+     * brightens: sun through a window, a roof hole, under an overhang.
+     */
+    public static final String OCC_REFINE = """
+            // Debug (lumis_OccCam.w 2): 1 where the volume says the block behind the surface is solid.
+            // Debug (lumis_OccCam.w 2): the walk towards the sun from this surface: 1 clear, 0 blocked, 0.5 outside the
+            // volume; faces turned from the sun 0.25.
+            float lumis_occDebug(vec3 q, vec3 n) {
+                if (dot(n, lumis_Sun.xyz) <= 0.0) return 0.25;
+                float gone;
+                bool hit = lumis_occHit(q, lumis_Sun.xyz, lumis_OccMin.w, gone);
+                if (gone < 0.0) return 0.5;
+                if (hit) return 0.0;
+                // Clear walk: the horizon map's answer where it ended.
+                return lumis_visPoint(q + lumis_Sun.xyz * (gone + 0.5));
+            }
+
+            float lumis_occRefine(vec3 q, float v0, float reach) {
+                if (v0 >= 0.999 || lumis_OccCam.w <= 0.0) return v0;
+                float gone;
+                if (lumis_occHit(q, lumis_Sun.xyz, reach, gone) || gone < 0.0) return v0;
+                return max(v0, lumis_visPoint(q + lumis_Sun.xyz * (gone + 0.5)));
+            }
+            """;
+
     /** {@code lumis_visFar(sampler, q)}: distant shadows (0.10.0); needs the lumis_FarShadow* slots. */
     public static final String VIS_FAR = """
             // Distant sun shadows (0.10.0): the far horizon map over NeoVoxy's LOD column tops, 8-block cells, 2048
@@ -85,7 +160,7 @@ public final class ShadowGlsl {
             #define ATMOS_SUN_SHADOW
             uniform sampler2D lumis_Horizon;
             uniform sampler2D lumis_FarShadow;
-            """ + VIS_POINT + VIS_FAR + """
+            """ + VIS_POINT + VIS_FAR + "#ifdef LUMIS_OCC\n" + OCC_REFINE + "#endif\n" + """
             // How much of the sun reaches a surface: 0 in the sun's shadow, 1 lit. rel: camera-relative position,
             // n: surface normal (camera-relative == world orientation). Beyond the near window (where lumis_visPoint
             // fades to 1) the distant shadows take over (0.10.0).
@@ -93,6 +168,13 @@ public final class ShadowGlsl {
                 if (lumis_ShadowMix.x <= 0.0) return 1.0;
                 vec3 p = rel + n * 0.05;
                 float v = lumis_visPoint(p);
+            #ifdef LUMIS_OCC
+                if (lumis_OccCam.w > 1.5) return lumis_occDebug(rel + n * 0.05, n);
+                // 0.12.0: sun through windows and roof holes, within the occupancy walk's reach (faces towards the sun).
+                if (v < 0.999 && dot(n, lumis_Sun.xyz) > 0.0 && dot(rel, rel) < 2304.0) {
+                    v = lumis_occRefine(p, v, lumis_OccMin.w);
+                }
+            #endif
                 if (lumis_FarShadowSun.w > 0.0) {
                     vec2 win = p.xz + lumis_ShadowWin.xy;
                     float edge = 0.5 * lumis_ShadowWin.z - 16.0 - max(abs(win.x), abs(win.y));
