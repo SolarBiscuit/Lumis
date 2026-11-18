@@ -71,6 +71,13 @@ public final class ColoredLight {
     /** 0.13.2: distant emitters that got their colour late (see {@link EmitterColors#drainDeferred}). */
     private static boolean farRecolourDue;
     private static long farRecolourQuietAt;
+    /** 0.13.5: the "collect distant light emitters" rebuild waits until every emitter is coloured (IT-6). */
+    private static boolean farCollectPending;
+    /** 0.13.5: late-recolour rebuilds in this level (at most {@link #MAX_RECOLOURS}, 60 s apart). */
+    private static int farRecolours;
+    private static final int MAX_RECOLOURS = 3;
+    private static final long RECOLOUR_GAP_NS = 60_000_000_000L;
+    private static final long PREWARM_BUDGET_NS = 2_000_000L;
     /** 0.9.0: light colours changed (a resource reload with other pack colours): recolour on the next frame. */
     private static volatile boolean recolourPending;
 
@@ -160,7 +167,9 @@ public final class ColoredLight {
     /** Once per frame (render tick start). */
     public static void update(Minecraft mc) {
         ClientLevel level = mc.level;
-        boolean want = level != null && feature.isActive();
+        // 0.13.5 (IT-7): not while the client is leaving this level (it still renders it for a frame or two).
+        boolean want = level != null && feature.isActive()
+                && !com.solarbiscuit.atmosphera.lumis.util.LodRebuilds.leaving(level);
         cfgStrength = LumisConfig.colorStrength.get().floatValue();
         cfgSaturation = LumisConfig.colorSaturation.get().floatValue();
         cfgDark = LumisConfig.colorDarkOn.get() ? LumisConfig.colorDark.get().floatValue() : 0f;
@@ -222,11 +231,14 @@ public final class ColoredLight {
                 }
             }
             HueVolume.logOnce("on, " + HueVolume.describe() + ", " + queued + " loaded chunks queued for emitter scans");
+            farRecolours = 0;
+            farRecolourDue = false;
             if (FarHue.available()) {
                 // NeoVoxy reports emitters while it builds LOD meshes: rebuild them once so every section reports.
+                // 0.13.5: once every light-emitting state is coloured (below), so no section reports one neutral.
                 FarHue.setWanted(true);
                 FarHue.ensure();
-                com.solarbiscuit.atmosphera.lib.compat.voxy.VoxyBridge.requestRendererRebuild("Lumis coloured light: collect distant light emitters");
+                farCollectPending = true;
             } else {
                 HueVolume.logOnce("distant LODs uncoloured (needs NeoVoxy 1.43.7+ with its LOD extension API)");
             }
@@ -251,14 +263,30 @@ public final class ColoredLight {
         // 0.13.2: states NeoVoxy's threads met before their colour was known were drawn neutral in the LODs; once
         // they are classified here and the stream has been quiet for 2 s, the LODs are rebuilt once to report again.
         long nowNs = System.nanoTime();
+        // 0.13.5 (IT-6): colour every light-emitting state first (2 ms a frame), then collect the distant emitters
+        // with one rebuild. Before, late colours asked for a full LOD rebuild every 5-20 s in a modded world.
+        boolean prewarmed = EmitterColors.prewarm(PREWARM_BUDGET_NS);
+        if (farCollectPending && prewarmed && FarHue.allocated()) {
+            farCollectPending = false;
+            EmitterColors.clearDeferred();
+            farRecolourDue = false;
+            com.solarbiscuit.atmosphera.lumis.util.LodRebuilds.request("Lumis coloured light: collect distant light emitters");
+        }
         if (EmitterColors.drainDeferred(64) > 0) {
             farRecolourDue = true;
             farRecolourQuietAt = nowNs + 2_000_000_000L;
         }
-        if (farRecolourDue && nowNs - farRecolourQuietAt > 0 && FarHue.allocated()) {
+        if (farRecolourDue && prewarmed && !farCollectPending && nowNs - farRecolourQuietAt > 0 && FarHue.allocated()
+                && com.solarbiscuit.atmosphera.lumis.util.LodRebuilds.sinceLastNs() >= RECOLOUR_GAP_NS) {
             farRecolourDue = false;
-            com.solarbiscuit.atmosphera.lib.compat.voxy.VoxyBridge.requestRendererRebuild(
-                    "Lumis coloured light: distant emitters got their colour");
+            if (farRecolours < MAX_RECOLOURS) {
+                farRecolours++;
+                com.solarbiscuit.atmosphera.lumis.util.LodRebuilds.request(
+                        "Lumis coloured light: distant emitters got their colour");
+            } else if (farRecolours++ == MAX_RECOLOURS) {
+                Lumis.LOGGER.info("Light colour: more distant emitters got their colour late; they stay neutral in the "
+                        + "LODs until the next LOD rebuild (at most {} rebuilds a world for this).", MAX_RECOLOURS);
+            }
         }
         Vec3 cam = mc.gameRenderer.getMainCamera().getPosition();
         HueVolume.update(level, Mth.floor(cam.x), Mth.floor(cam.y), Mth.floor(cam.z));
@@ -483,6 +511,7 @@ public final class ColoredLight {
         pendingEntity = null;
         OFF_THREAD_LIGHT.clear();
         farRecolourDue = false;
+        farCollectPending = false;
         DynamicHue.clear();
         if (running) {
             running = false;

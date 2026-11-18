@@ -32,6 +32,8 @@ public final class Lumis {
             return;
         }
         LumisConfig.register();
+        // 0.13.5: the level being left and the LOD rebuild stamp (IT-6, IT-7).
+        com.solarbiscuit.atmosphera.lumis.util.LodRebuilds.register();
         LightFeatures.register();
         SunShadows.register();
         com.solarbiscuit.atmosphera.lumis.shadow.OccupancyVolume.register();

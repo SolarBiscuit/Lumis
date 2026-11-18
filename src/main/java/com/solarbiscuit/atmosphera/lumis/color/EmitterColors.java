@@ -207,6 +207,75 @@ public final class EmitterColors {
         torchSprite = null;
         DEFERRED.clear();
         DEFERRED_SET.clear();
+        prewarmCursor = 0;
+        prewarmStates = 0;
+        prewarmStartNs = 0L;
+        SPRITE_BY_BLOCK.clear();
+    }
+
+    /** 0.13.5: the next block-state id {@link #prewarm} looks at. Render thread (and {@link #reset}). */
+    private static int prewarmCursor;
+    /** 0.13.6: light-emitting states seen by this prewarm, and when it started (for its one log line). */
+    private static int prewarmStates;
+    private static long prewarmStartNs;
+
+    /**
+     * 0.13.6: the texture colour per block (under the class lock, cleared by {@link #reset}). Reading a state's particle
+     * sprite asks the block model shaper for its model; with ModernFix's dynamic resources that loads the model on
+     * demand, so the 0.13.5 prewarm allocated about 28 GB in the 30 s after joining RatPack (one model per
+     * light-emitting state: every facing and lit variant). The states of one block share their texture colour; the
+     * name rules ahead of it already split lamps, lanterns and torches, whose states can differ.
+     */
+    private static final java.util.Map<net.minecraft.world.level.block.Block, float[]> SPRITE_BY_BLOCK =
+            new java.util.IdentityHashMap<>();
+    private static final float[] NO_SPRITE = new float[0];
+    private static int spriteReads;
+
+    /**
+     * 0.13.5 (integration test IT-6): colours every light-emitting block state on the render thread, within
+     * {@code budgetNs} per call, before NeoVoxy builds its LODs. Its mesh threads met states not yet coloured, which
+     * report neutral and are deferred ({@link #drainDeferred}); each late colour asked for a full LOD rebuild, and each
+     * rebuild met more of them, so in a modded world the LODs rebuilt every 5-20 s. Returns true when every state has
+     * been seen. States whose light depends on their position (Forge's level-aware overload) are not found here and
+     * still take the deferred path.
+     */
+    static boolean prewarm(long budgetNs) {
+        int size = Block.BLOCK_STATE_REGISTRY.size();
+        if (prewarmCursor >= size) {
+            return true;
+        }
+        long start = System.nanoTime();
+        if (prewarmCursor == 0) {
+            prewarmStartNs = start;
+            spriteReads = 0;
+        }
+        while (prewarmCursor < size) {
+            BlockState state = Block.BLOCK_STATE_REGISTRY.byId(prewarmCursor++);
+            if (state != null && state.getLightEmission() > 0) {
+                prewarmStates++;
+                of(state);
+                if (System.nanoTime() - start > budgetNs) {
+                    break;
+                }
+            }
+        }
+        if (prewarmCursor >= size) {
+            com.solarbiscuit.atmosphera.lumis.Lumis.LOGGER.info(
+                    "Light colour: {} light-emitting block states coloured in {} s ({} block textures read).",
+                    prewarmStates, String.format(java.util.Locale.ROOT, "%.1f", (System.nanoTime() - prewarmStartNs) / 1e9),
+                    spriteReads);
+            return true;
+        }
+        return false;
+    }
+
+    /** 0.13.5: drops the deferred queue once {@link #prewarm} has coloured everything (a rebuild follows). */
+    static void clearDeferred() {
+        BlockState state;
+        while ((state = DEFERRED.poll()) != null) {
+            DEFERRED_SET.remove(state);
+            of(state);
+        }
     }
 
     /**
@@ -389,8 +458,14 @@ public final class EmitterColors {
                 return new Tint(NEUTRAL, "flame");
             }
         }
-        float[] c = spriteColour(state);
+        // 0.13.6: once per block (SPRITE_BY_BLOCK). Off the render thread spriteColour throws before anything is stored.
+        float[] c = SPRITE_BY_BLOCK.get(state.getBlock());
         if (c == null) {
+            c = spriteColour(state);
+            spriteReads++;
+            SPRITE_BY_BLOCK.put(state.getBlock(), c == null ? NO_SPRITE : c);
+        }
+        if (c == null || c == NO_SPRITE) {
             return new Tint(NEUTRAL, "sprite:grey");
         }
         float[] ref = torchReference();

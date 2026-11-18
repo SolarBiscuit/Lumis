@@ -22,7 +22,9 @@ import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.util.Mth;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.level.LightLayer;
@@ -136,6 +138,8 @@ public final class LightShafts {
     /** Under water (0.7.2): smoothed sky light at the surface above the camera, and that surface (world y). */
     private static float surfaceSky = 1f;
     private static double surfaceY;
+    /** 0.13.7: smoothed 0..1, ice over the water above the camera (the caustic beams fade to haze). */
+    private static float iceCover;
     private static boolean wasUnderwater;
     /** Scattering per block under water (tuned in tools/lumis_underwater_scene.txt). */
     private static final float WATER_SCATTER = 0.045f;
@@ -229,18 +233,42 @@ public final class LightShafts {
         if (mc.gameRenderer.getMainCamera().getFluidInCamera() == FogType.WATER) {
             // Under water the eye's sky light falls by one per block of water, which the march's absorption already
             // covers: gate by the sky light just above the water column instead (0 in a flooded cave).
-            int top = eye.getY();
+            int start = eye.getY();
+            int top = start;
             int limit = Math.min(level.getMaxBuildHeight(), top + 64);
-            while (top < limit && level.getFluidState(EYE.setY(top)).is(net.minecraft.tags.FluidTags.WATER)) {
+            while (top < limit && isWater(level, top)) {
                 top++;
             }
+            if (top == limit && top > start && isWater(level, top - 1)) {
+                // 0.13.7: deeper than the scan (trenches, deep lakes): the heightmap's top block, when it is water.
+                // Before, the scan ended inside the water and read sky light 0 there, so the shafts faded out.
+                int height = level.getHeight(Heightmap.Types.WORLD_SURFACE, eye.getX(), eye.getZ());
+                if (height > top && isWater(level, height - 1)) {
+                    top = height;
+                }
+            }
             surfaceY = top - 0.11;
-            float above = level.getBrightness(LightLayer.SKY, EYE.setY(top)) / 15f;
+            // 0.13.7: the sky light in the top water block (plus the one level the water itself takes), not in the
+            // block above it: under a dock plank or a bridge that block is solid and reads 0, so one plank over the
+            // camera turned all underwater light off. Light spreads in under it from the open water around, so a
+            // plank barely dims it and a wide pier darkens it by its size.
+            float above = top > start
+                    ? Math.min(15, level.getBrightness(LightLayer.SKY, EYE.setY(top - 1)) + 1) / 15f
+                    : level.getBrightness(LightLayer.SKY, EYE.setY(top)) / 15f;
             surfaceSky += (above - surfaceSky) * Math.min(1f, dt * 1.5f);
+            // 0.13.7: a frozen surface holds still: no moving caustic beams under ice (haze stays).
+            float ice = top > start && level.getBlockState(EYE.setY(top)).is(BlockTags.ICE) ? 1f : 0f;
+            iceCover += (ice - iceCover) * Math.min(1f, dt * 1.5f);
         } else {
             surfaceSky = eyeSky;
+            iceCover = 0f;
         }
         SkyCover.update(dt);
+    }
+
+    /** Water at the eye column's height y (moves {@link #EYE}). */
+    private static boolean isWater(ClientLevel level, int y) {
+        return level.getFluidState(EYE.setY(y)).is(net.minecraft.tags.FluidTags.WATER);
     }
 
     private static void render(PostPasses.Context ctx) {
@@ -477,7 +505,8 @@ public final class LightShafts {
                 hueBound = true;
                 // Under water (0.7.2): the surface above the camera, caustics, absorption, and the column field on
                 // unit 15 (2D; Lumis keeps its LOD colour volume on that unit's 3D target, which this leaves alone).
-                GL20C.glUniform4f(p.u()[13], underwater ? 1f : 0f, (float) (surfaceY - ctx.camera().y), WATER_CAUSTICS, 0f);
+                GL20C.glUniform4f(p.u()[13], underwater ? 1f : 0f, (float) (surfaceY - ctx.camera().y),
+                        WATER_CAUSTICS * (1f - iceCover), 0f);
                 GL20C.glUniform4f(p.u()[14], WATER_ABSORB[0], WATER_ABSORB[1], WATER_ABSORB[2], 0f);
                 if (underwater) {
                     GL20C.glUniform4fv(p.u()[17], baseWaves(ctx.camera(), level, ctx.partialTick(), stack));

@@ -88,7 +88,7 @@ Dates are not promised. Each feature release is a minor version (0.X.0). Version
 
 - Minecraft **1.20.1** with Forge **47.x**
 - Java **17** or newer
-- [AtmospheraLib](https://github.com/SolarBiscuit/AtmospheraLib) **0.11.0** or newer (current builds: Lumis 0.13.4, AtmospheraLib 0.11.3)
+- [AtmospheraLib](https://github.com/SolarBiscuit/AtmospheraLib) **0.11.0** or newer (current builds: Lumis 0.13.6, AtmospheraLib 0.11.5)
 - An Embeddium-based terrain renderer (developed and tested with Xenon 0.3.31)
 - Optional: NeoVoxy or Voxy for LODs, CheapLighting for held lights, Nuit Forged for skybox suns, Torrente (underwater shafts take its water colour; without it they use Lumis's own), Atmosphera (cloud shadows and the sunset light colour)
 

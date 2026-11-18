@@ -199,7 +199,9 @@ public final class FarShadows {
 
     /** Once per frame from {@link SunShadows#update} (render thread). {@code on}: sun shadows run and LOD shadows wanted. */
     static void update(boolean on, double camX, double camZ, float sunX, float sunY, float sunZ) {
-        if (!on || !available()) {
+        // 0.13.5 (IT-7): not while the client is leaving the level; it restarted there and asked for a rebuild.
+        if (!on || !available()
+                || com.solarbiscuit.atmosphera.lumis.util.LodRebuilds.leaving(net.minecraft.client.Minecraft.getInstance().level)) {
             if (running) {
                 stop();
             }
@@ -210,7 +212,7 @@ public final class FarShadows {
             wanted = true;
             allocate();
             // NeoVoxy reports columns while it builds LOD meshes: rebuild them once so every section reports.
-            VoxyBridge.requestRendererRebuild("Lumis sun shadows: collect distant terrain heights");
+            com.solarbiscuit.atmosphera.lumis.util.LodRebuilds.request("Lumis sun shadows: collect distant terrain heights");
         }
         int camCellX = Math.floorDiv((int) Math.floor(camX), CELL);
         int camCellZ = Math.floorDiv((int) Math.floor(camZ), CELL);
