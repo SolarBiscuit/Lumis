@@ -58,6 +58,8 @@ public final class LumisConfig {
     public static AtmosOption<Double> colorDark;
     public static AtmosOption<Boolean> colorDump;
     public static AtmosOption<Boolean> colorParticles;
+    /** 0.14.0 (R-4): how much the light colour fades towards the edge of a light's reach. */
+    public static AtmosOption<Double> colorEdgeFade;
     /** 0.13.0: how much light colour and glow some blocks give ("modid:path=0.75", "modid:*=0.75"). */
     public static AtmosOption<java.util.List<? extends String>> emitterScale;
     /** 0.13.0 "Glow": ores glow (visual only). */
@@ -103,7 +105,7 @@ public final class LumisConfig {
         config.section("sun", "Sun shading", "Sun shading: the side of a block that faces the sun is lit, the other side is in shade.");
         sunShading = config.featureSwitch("shading", true, "Sun shading",
                 "Sunlit faces get a warm boost and faces turned away from the sun a cooler shade, on terrain and "
-                        + "distant Voxy LODs. Only the sky-lit part changes; torch light is left alone.");
+                        + "distant LODs (NeoVoxy or Distant Horizons). Only the sky-lit part changes; torch light is left alone.");
         sunStrength = config.percent("strength", 1.0, 0.0, 1.0, ChangeTier.LIVE, "Sun shading strength",
                 "How strong the whole effect is.");
         sunBoost = config.percent("sun_boost", 0.12, 0.0, 0.5, ChangeTier.LIVE, "Sunlit boost",
@@ -114,8 +116,9 @@ public final class LumisConfig {
                 "How blue the shade is (light from the sky instead of the sun).");
         moon = config.percent("moon", 0.25, 0.0, 1.0, ChangeTier.LIVE, "Moonlight",
                 "Strength of the same effect at night, lit from the moon.");
-        lodShading = config.toggle("lod_shading", true, ChangeTier.LIVE, "Sun shading on Voxy LODs",
-                "The same shading on distant Voxy LOD terrain, so there is no lighting step where the LODs begin. "
+        lodShading = config.toggle("lod_shading", true, ChangeTier.LIVE, "Sun shading on LODs",
+                "The same shading on distant LOD terrain (NeoVoxy or Distant Horizons), so there is no lighting step "
+                        + "where the LODs begin. "
                         + "Costs about 0.07 ms of GPU time at 1440p on a fast card (more than the shading nearby).");
         config.subheading("entity_light", "Entities");
         entityLight = config.featureSwitch("entity_light", true, "Entity sun light",
@@ -127,7 +130,7 @@ public final class LumisConfig {
         shadows = config.featureSwitch("enabled", true, "Sun shadows",
                 "Shadows of terrain, trees and buildings, from the sun and the moon, without a shadow pass: a height "
                         + "map of the world around you, rebuilt only when the sun or the camera moved. Needs sun shading. "
-                        + "No shadows on distant Voxy LODs, and overhangs shade straight down.");
+                        + "Overhangs shade straight down; distant LODs get their shadows from \"Shadows on distant terrain\".");
         shadowQuality = config.choice("quality", SunShadows.Quality.MEDIUM, ChangeTier.LIVE, "Shadow distance",
                 "LOW: about 110 blocks, 1 MB of video memory. MEDIUM: about 240 blocks, 5 MB. "
                         + "HIGH: about 490 blocks, 20 MB, and smoother motion at sunrise and sunset.");
@@ -136,14 +139,14 @@ public final class LumisConfig {
         shadowSoftness = config.percent("softness", 0.5, 0.0, 1.0, ChangeTier.LIVE, "Shadow softness",
                 "How soft shadow edges get with the distance to what casts them.");
         lodShadows = config.toggle("lod_shadows", true, ChangeTier.LIVE, "Shadows on distant terrain",
-                "Mountains and cliffs far away cast sun shadows on distant (NeoVoxy) terrain too, from coarse heights "
-                        + "NeoVoxy reports (needs NeoVoxy 1.44.1 or newer; not on LOW shadow distance).");
+                "Mountains and cliffs far away cast sun shadows on distant LOD terrain too, from coarse heights of "
+                        + "that terrain (NeoVoxy 1.44.1 or newer, or Distant Horizons; not on LOW shadow distance).");
         config.groupAtEnd("debug", "Debug");
         occupancyDebug = config.toggle("occupancy_debug", false, ChangeTier.LIVE, "Sun-through-windows debug view",
                 "For testing: faces towards the sun are lit where the walk through the block map reaches the sun, dark where a "
                         + "block stops it (grey: outside the map, darker grey: facing away), without clouds. Leave off.");
         lodShadowDebug = config.toggle("lod_shadow_debug", false, ChangeTier.LIVE, "Distant shadow debug view",
-                "For testing: distant (NeoVoxy) terrain is drawn white where the sun reaches it and red where distant "
+                "For testing: distant LOD terrain is drawn white where the sun reaches it and red where distant "
                         + "terrain shades it, with no other shading. Leave off.");
         config.group("shadows", "Sun shadows");
         entityShadows = config.toggle("entity_shadows", true, ChangeTier.LIVE, "Shadows on mobs",
@@ -230,13 +233,17 @@ public final class LumisConfig {
         colorDark = config.percent("dark_light", 0.75, 0.0, 1.0, ChangeTier.LIVE, "Dark light strength",
                 "How much the light of black lanterns (Additional Lanterns) darkens what it falls on instead of "
                         + "lighting it white. Mobs still spawn by the game's own light level. 0 gives them plain light.");
+        colorEdgeFade = config.percent("edge_fade", 0.7, 0.0, 1.0, ChangeTier.LIVE, "Light colour edge fade",
+                "How much the colour of a light fades where its light runs out: at the edge of a soul torch's reach the "
+                        + "light is pale instead of fully blue. 0 keeps the full colour to the last light level.");
         colorParticles = config.toggle("particles", true, ChangeTier.LIVE, "Coloured particles",
                 "Smoke, dust and other particles take the colour of the light they drift through (flames and other "
                         + "particles that give light keep their own colour).");
-        emitterScale = config.stringList("emitter_scale", java.util.List.of("botania:*=0.75"), ChangeTier.LIVE,
+        emitterScale = config.stringList("emitter_scale", java.util.List.of("botania:*=0.75", "silentgems:*_glowrose=0.75"), ChangeTier.LIVE,
                 "Light colour scale per block",
                 "Scales how much light colour and glow in the air a block gives (its game light level is unchanged): "
-                        + "\"modid:block=0.5\" or \"modid:*=0.75\" for a whole mod. Botania's glowing flowers give 25% less by default.");
+                        + "\"modid:block=0.5\", \"modid:*=0.75\" for a whole mod or \"modid:*_name=0.75\" for every block ending "
+                        + "in _name. Botania's glowing flowers and Silent's Gems glowroses give 25% less by default.");
         config.groupAtEnd("debug", "Debug");
         colorDump = config.toggle("dump_colors", false, ChangeTier.LIVE, "List light colours (for pack makers)",
                 "Writes every light-emitting block, the colour it gets and why to logs/lumis-light-colors.csv once, "
@@ -256,12 +263,14 @@ public final class LumisConfig {
         config.section("wet", "Wet surfaces", "Wet surfaces: rain darkens the ground and makes it reflect the sky.");
         wetSheen = config.featureSwitch("enabled", true, "Wet surfaces in rain",
                 "While it rains, ground, roofs and walls the rain reaches turn a little darker and reflect the sky, with "
-                        + "rain rings near you. They dry over about a minute after the rain stops. Not under roofs or "
+                        + "raindrops on the ground near you. They dry over about a minute after the rain stops. Not under roofs or "
                         + "trees, not in snow.");
         wetStrength = config.percent("strength", 1.0, 0.0, 1.5, ChangeTier.LIVE, "Wetness",
                 "How dark and shiny wet surfaces get.");
-        wetRings = config.toggle("rain_rings", true, ChangeTier.LIVE, "Rain rings on wet ground",
-                "Rings from raindrops on upward faces near you while it rains.");
+        // 0.14.1 (LR-3): label "Rain droplets on ground" (was "Rain rings on wet ground"); the key stays, so saved
+        // settings keep working.
+        wetRings = config.toggle("rain_rings", true, ChangeTier.LIVE, "Rain droplets on ground",
+                "Raindrops splashing rings on upward faces near you while it rains.");
 
         config.section("lens", "Lens and colour", "Lens and colour: bloom, a lens flare from the sun, vibrance and a vignette over the picture.");
         lens = config.featureSwitch("enabled", true, "Lens and colour effects",
@@ -279,7 +288,7 @@ public final class LumisConfig {
                 "Bloom threshold (night)", "The same at night, when lights are dimmer on screen.");
         config.subheading("lens_flare", "Lens flare");
         lensFlareOn = config.toggle("lens_flare_enabled", true, ChangeTier.LIVE, "Lens flare",
-                "Looking towards the sun: coloured ghosts across the screen, a faint halo and a starburst. Fades as "
+                "Looking towards the sun: coloured ghosts across the screen, a faint halo and a soft glow. Fades as "
                         + "leaves, hills or skybox clouds cover the sun.");
         lensFlare = config.percent("lens_flare", 0.5, 0.0, 2.0, ChangeTier.LIVE, "Lens flare strength",
                 "How bright the flare is.");

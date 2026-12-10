@@ -67,6 +67,9 @@ final class HueVolume {
     private static final ArrayDeque<Batch> FREE_BATCHES = new ArrayDeque<>();
     private static int jobsCreated;
     private static boolean workersStarted;
+    private static final int MAX_FREE_LAYERS = 1024;
+    /** 0.14.0 (TA-11.4): drop the pools once every job is back from the workers (after leaving a level). */
+    private static boolean dropPoolsPending;
 
     private static int texture;
     private static int sizeXZ;
@@ -83,6 +86,11 @@ final class HueVolume {
     private static int nonZeroCount;
     /** CPU copy of each slot's texels as uploaded (null = all zero), for {@link #sample}. */
     private static byte[][] cpu;
+    /**
+     * 0.14.0 (TA-7): the section whose result {@link #cpu} holds per slot. {@link #owner} changes when a job is
+     * scheduled, while the CPU copy still holds the previous section until the result arrives.
+     */
+    private static long[] uploadedOwner;
     private static int centreX = Integer.MIN_VALUE;
     private static int centreY;
     private static int centreZ;
@@ -110,7 +118,7 @@ final class HueVolume {
         byte[] out;
         boolean lit;
         /** Darkness share per texel (0.8.1), valid when {@link #dark}; swapped with the slot's CPU copy like out. */
-        byte[] outDim = new byte[4096];
+        byte[] outDim;
         boolean dark;
     }
 
@@ -167,6 +175,8 @@ final class HueVolume {
         nonZero = new boolean[slots];
         nonZeroCount = 0;
         cpu = new byte[slots][];
+        uploadedOwner = new long[slots];
+        Arrays.fill(uploadedOwner, Long.MIN_VALUE);
         cpuDim = new byte[slots][];
         dimNonZero = new boolean[slots];
         texture = GpuResources.texture("Lumis light colour");
@@ -254,12 +264,35 @@ final class HueVolume {
         DIRTY.clear();
         owner = null;
         cpu = null;
+        uploadedOwner = null;
         centreX = Integer.MIN_VALUE;
+    }
+
+    /**
+     * 0.14.0 (TA-11.4): after leaving a level, frees the pooled jobs, layer copies and batches (about 2 MB on HIGH)
+     * once no job is on the workers. Render thread; call {@link #idle} until it is done.
+     */
+    static void dropPools() {
+        dropPoolsPending = true;
+        idle();
+    }
+
+    /** Render thread, while the volume is off: takes back finished jobs and finishes a pending {@link #dropPools}. */
+    static void idle() {
+        drainDone(0);
+        if (dropPoolsPending && texture == 0 && FREE_JOBS.size() == jobsCreated) {
+            dropPoolsPending = false;
+            FREE_JOBS.clear();
+            jobsCreated = 0;
+            FREE_LAYERS.clear();
+            FREE_BATCHES.clear();
+        }
     }
 
     /** Light or emitters changed in this section (and so possibly its colour). */
     static void markDirty(int sx, int sy, int sz) {
-        if (texture != 0) {
+        // 0.14.0 (TA-3a): only sections in the window (the window move queues the others when they enter it).
+        if (texture != 0 && centreX != Integer.MIN_VALUE && inWindow(sx, sy, sz)) {
             DIRTY.add(SectionPos.asLong(sx, sy, sz));
         }
     }
@@ -377,6 +410,7 @@ final class HueVolume {
                 } else {
                     cpu[slot] = null;
                 }
+                uploadedOwner[slot] = owner[slot];
                 // Darkness (0.8.1): allocated on the first dark section; a slot that stops being dark is cleared.
                 boolean dark = !zero && job.dark;
                 if (dark && dimTexture == 0 || dimTexture != 0 && (dark || dimNonZero[slot])) {
@@ -394,7 +428,8 @@ final class HueVolume {
                     if (dark) {
                         byte[] old = cpuDim[slot];
                         cpuDim[slot] = job.outDim;
-                        job.outDim = old != null ? old : new byte[4096];
+                        // 0.14.0 (TA-11.3): null until the job meets dark light (allocated by compute).
+                        job.outDim = old;
                     } else {
                         cpuDim[slot] = null;
                     }
@@ -422,7 +457,10 @@ final class HueVolume {
 
     private static void recycle(Batch batch) {
         for (int i = 0; i < batch.copies.size(); i++) {
-            FREE_LAYERS.push(batch.copies.get(i));
+            // 0.14.0 (TA-11.4): at most 2 MB of spare layer copies.
+            if (FREE_LAYERS.size() < MAX_FREE_LAYERS) {
+                FREE_LAYERS.push(batch.copies.get(i));
+            }
         }
         batch.copies.clear();
         FREE_BATCHES.push(batch);
@@ -482,6 +520,8 @@ final class HueVolume {
         int[] emitters = job.emitters;
         int[] score = job.score;
         int count = 0;
+        // 0.13.8: the weakest candidate once the list is full (-1: find it again); only a replacement moves it.
+        int weakest = -1;
         for (int dy = -1; dy <= 1; dy++) {
             for (int dz = -1; dz <= 1; dz++) {
                 for (int dx = -1; dx <= 1; dx++) {
@@ -502,15 +542,19 @@ final class HueVolume {
                             at = count++;
                         } else {
                             // Full: replace the weakest candidate if this one reaches further in.
-                            at = 0;
-                            for (int i = 1; i < MAX_EMITTERS; i++) {
-                                if (score[i] < score[at]) {
-                                    at = i;
+                            if (weakest < 0) {
+                                weakest = 0;
+                                for (int i = 1; i < MAX_EMITTERS; i++) {
+                                    if (score[i] < score[weakest]) {
+                                        weakest = i;
+                                    }
                                 }
                             }
+                            at = weakest;
                             if (score[at] >= reach) {
                                 continue;
                             }
+                            weakest = -1;
                         }
                         score[at] = reach;
                         int chroma = packed >>> 16;
@@ -582,6 +626,14 @@ final class HueVolume {
     private static final byte[] DIST = new byte[REGION];
     /** Per region cell: its texel index in the target section ({@code z << 8 | y << 4 | x}), or -1 outside. */
     private static final short[] TARGET = new short[REGION];
+    /**
+     * 0.13.10 (LT-3): a flood step reaches a neighbour with at most level 14 ({@code min(level - 1, actual)}, emitters
+     * are 4-bit), and is dropped when that is not above the neighbour's {@link #DIST}. So a cell with DIST of 14 or more
+     * never passes light on whatever its block light is, and need not be unpacked (the scratch keeps an older value).
+     */
+    private static final int READ_DIST = 14;
+    private static final byte[] ROW_FROM = new byte[27 * 256];
+    private static final byte[] ROW_TO = new byte[27 * 256];
 
     static {
         for (int y = 0; y < R; y++) {
@@ -594,6 +646,28 @@ final class HueVolume {
                 }
             }
         }
+        // 0.13.10 (LT-3): per unpacked row, the x range whose cells can still pass light on (DIST < 14).
+        for (int layer = 0; layer < 27; layer++) {
+            int sy = layer / 9;
+            int sz = layer / 3 % 3;
+            int sx = layer % 3;
+            for (int y = 0; y < 16; y++) {
+                for (int z = 0; z < 16; z++) {
+                    int row = ((sy * 16 + y + 1) * R + sz * 16 + z + 1) * R + sx * 16 + 1;
+                    int from = 16;
+                    int to = 0;
+                    for (int x = 0; x < 16; x++) {
+                        if (DIST[row + x] < READ_DIST) {
+                            from = Math.min(from, x);
+                            to = x + 1;
+                        }
+                    }
+                    int ri = layer << 8 | y << 4 | z;
+                    ROW_FROM[ri] = (byte) Math.min(from, to);
+                    ROW_TO[ri] = (byte) to;
+                }
+            }
+        }
     }
 
     /** Per worker thread scratch. */
@@ -601,9 +675,9 @@ final class HueVolume {
         final byte[] actual = new byte[REGION];
         final byte[] level = new byte[REGION];
         final int[] stamp = new int[REGION];
-        final int[] seen = new int[REGION];
         final int[] queue = new int[1 << 18];
-        final int[] visited = new int[REGION];
+        /** 0.14.0 (TA-11.2): target-section cells only, each listed once per emitter (was REGION long). */
+        final int[] visited = new int[4096];
         final float[] sumW = new float[4096];
         final float[] sumCo = new float[4096];
         final float[] sumCg = new float[4096];
@@ -636,16 +710,22 @@ final class HueVolume {
         for (int sy = 0; sy < 3; sy++) {
             for (int sz = 0; sz < 3; sz++) {
                 for (int sx = 0; sx < 3; sx++) {
-                    byte[] data = layers[(sy * 3 + sz) * 3 + sx];
+                    int layer = (sy * 3 + sz) * 3 + sx;
+                    byte[] data = layers[layer];
                     for (int y = 0; y < 16; y++) {
                         for (int z = 0; z < 16; z++) {
                             int row = ((sy * 16 + y + 1) * R + sz * 16 + z + 1) * R + sx * 16 + 1;
+                            // 0.13.10 (LT-3): only the cells that can pass light on (about 30% faster per section
+                            // in the 0.13.9 measurement; 365 sections checked against the full unpack, all equal).
+                            int ri = layer << 8 | y << 4 | z;
+                            int x0 = ROW_FROM[ri];
+                            int x1 = ROW_TO[ri];
                             if (data == null) {
-                                Arrays.fill(actual, row, row + 16, (byte) 0);
+                                Arrays.fill(actual, row + x0, row + x1, (byte) 0);
                                 continue;
                             }
                             int base = y << 8 | z << 4;
-                            for (int x = 0; x < 16; x++) {
+                            for (int x = x0; x < x1; x++) {
                                 int li = base | x;
                                 actual[row + x] = (byte) ((data[li >> 1] >> ((li & 1) << 2)) & 15);
                             }
@@ -662,7 +742,6 @@ final class HueVolume {
         int[] e = job.emitters;
         byte[] level = s.level;
         int[] stamp = s.stamp;
-        int[] seen = s.seen;
         int[] queue = s.queue;
         int[] visited = s.visited;
         int mask = queue.length - 1;
@@ -678,13 +757,17 @@ final class HueVolume {
             if (e[o + 3] <= DIST[start]) {
                 continue;
             }
+            // 0.14.0 (TA-11.5): restart the stamps before the counter wraps (a stale stamp could match again).
+            if (s.counter == Integer.MAX_VALUE) {
+                Arrays.fill(stamp, 0);
+                s.counter = 0;
+            }
             int cur = ++s.counter;
             int head = 0;
             int tail = 0;
             int nVisited = 0;
             level[start] = (byte) e[o + 3];
             stamp[start] = cur;
-            seen[start] = cur;
             if (TARGET[start] >= 0) {
                 visited[nVisited++] = start;
             }
@@ -702,14 +785,12 @@ final class HueVolume {
                     if (nl <= DIST[n] || stamp[n] == cur && level[n] >= nl) {
                         continue;
                     }
+                    // 0.14.0 (TA-11.1): the first visit is a stamp from an earlier emitter (was a second REGION array).
+                    if (stamp[n] != cur && TARGET[n] >= 0) {
+                        visited[nVisited++] = n;
+                    }
                     stamp[n] = cur;
                     level[n] = (byte) nl;
-                    if (seen[n] != cur) {
-                        seen[n] = cur;
-                        if (TARGET[n] >= 0) {
-                            visited[nVisited++] = n;
-                        }
-                    }
                     if (tail - head < queue.length) {
                         queue[tail++ & mask] = n;
                     }
@@ -735,6 +816,9 @@ final class HueVolume {
         byte[] out = job.out;
         boolean lit = false;
         if (anyDark) {
+            if (job.outDim == null) {
+                job.outDim = new byte[4096];
+            }
             Arrays.fill(job.outDim, (byte) 0);
         }
         for (int z = 0; z < 16; z++) {
@@ -776,15 +860,20 @@ final class HueVolume {
      * batch (tight unpacking, no unpack buffer bound).
      */
     private static void allocateZeroed3D(int tex, int internalFormat, int format, int bytesPerTexel) {
-        GL12C.glTexImage3D(GL12C.GL_TEXTURE_3D, 0, internalFormat, sizeXZ, sizeY, sizeXZ, 0, format,
+        allocateZeroed3D(tex, internalFormat, format, bytesPerTexel, sizeXZ, sizeY);
+    }
+
+    /** As above for any {@code xz × y × xz} volume (0.14.0, TA-13.3: the far volume too); xz a multiple of 16. */
+    static void allocateZeroed3D(int tex, int internalFormat, int format, int bytesPerTexel, int xz, int y) {
+        GL12C.glTexImage3D(GL12C.GL_TEXTURE_3D, 0, internalFormat, xz, y, xz, 0, format,
                 GL11C.GL_UNSIGNED_BYTE, (ByteBuffer) null);
         if (com.solarbiscuit.atmosphera.lib.gpu.GlCaps.atLeast(4, 4)) {
             org.lwjgl.opengl.GL44C.glClearTexImage(tex, 0, format, GL11C.GL_UNSIGNED_BYTE, (ByteBuffer) null);
             return;
         }
-        ByteBuffer zeros = MemoryUtil.memCalloc(sizeXZ * sizeY * 16 * bytesPerTexel);
-        for (int z = 0; z < sizeXZ; z += 16) {
-            GL12C.glTexSubImage3D(GL12C.GL_TEXTURE_3D, 0, 0, 0, z, sizeXZ, sizeY, 16, format, GL11C.GL_UNSIGNED_BYTE, zeros);
+        ByteBuffer zeros = MemoryUtil.memCalloc(xz * y * 16 * bytesPerTexel);
+        for (int z = 0; z < xz; z += 16) {
+            GL12C.glTexSubImage3D(GL12C.GL_TEXTURE_3D, 0, 0, 0, z, xz, y, 16, format, GL11C.GL_UNSIGNED_BYTE, zeros);
         }
         MemoryUtil.memFree(zeros);
     }
@@ -881,7 +970,7 @@ final class HueVolume {
             }
             int slot = slot(sx, sy, sz);
             byte[] data = cpu[slot];
-            if (data == null || owner[slot] != SectionPos.asLong(sx, sy, sz)) {
+            if (data == null || uploadedOwner[slot] != SectionPos.asLong(sx, sy, sz)) {
                 continue;
             }
             int t = (((cz & 15) << 4 | (cy & 15)) << 4 | (cx & 15)) * 4;

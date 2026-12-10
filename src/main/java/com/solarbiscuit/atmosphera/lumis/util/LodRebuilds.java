@@ -2,33 +2,28 @@ package com.solarbiscuit.atmosphera.lumis.util;
 
 import com.solarbiscuit.atmosphera.lib.client.AtmosClient;
 import com.solarbiscuit.atmosphera.lib.compat.voxy.VoxyBridge;
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
-
-import java.lang.ref.WeakReference;
 
 /**
  * 0.13.5: Lumis's LOD rebuild requests and the level being left (integration test IT-6, IT-7; render thread).
  * <p>
  * Every Lumis request for a NeoVoxy renderer rebuild goes through {@link #request}, which stamps the time so the late
  * recolour can keep its distance from the last rebuild. A full rebuild tears down and rebuilds every LOD mesh: the user
- * saw the LODs "reload" every 5-20 s while late emitter colours asked for one after another.
+ * saw the LODs "reload" every 5-20 s while late emitter colours asked for one after another. 0.13.11: rebuilds asked by
+ * others count too (the lib's LOD terrain field asks for one when it starts; lib 0.12.1).
  * <p>
- * {@link #leaving}: the lib's leave-level hook runs before the client drops the level, and frames still render with it
- * (the disconnect screen). Features that start on their own when they find a level restarted there: the colour volume
- * reallocated, chunks were queued and rebuilds were asked of a renderer that was shutting down. The left level is held
- * weakly, so it never keeps a world alive.
+ * {@link #leaving}: the level the client is leaving still renders a frame or two (the disconnect screen), where features
+ * that start on their own restarted. 0.13.11: the lib's own record of it ({@link AtmosClient#leaving}), which Lumis
+ * duplicated since 0.13.5.
  */
 public final class LodRebuilds {
     private static long lastNs = System.nanoTime() - 3_600_000_000_000L;
-    private static WeakReference<ClientLevel> left = new WeakReference<>(null);
 
     private LodRebuilds() {
     }
 
-    /** Registers the leave-level hook (mod construction, client). */
+    /** Kept for the mod constructor; the leave-level record is the lib's since 0.13.11. */
     public static void register() {
-        AtmosClient.onLeaveLevel(() -> left = new WeakReference<>(Minecraft.getInstance().level));
     }
 
     /** Asks NeoVoxy for a renderer rebuild and stamps the time. */
@@ -37,13 +32,13 @@ public final class LodRebuilds {
         VoxyBridge.requestRendererRebuild(reason);
     }
 
-    /** Nanoseconds since Lumis last asked for a rebuild. */
+    /** Nanoseconds since Lumis, or anyone else, last asked for a rebuild. */
     public static long sinceLastNs() {
-        return System.nanoTime() - lastNs;
+        return Math.min(System.nanoTime() - lastNs, VoxyBridge.nanosSinceRebuildRequest());
     }
 
     /** True while {@code level} is the level the client is leaving (it is still shown for a frame or two). */
     public static boolean leaving(ClientLevel level) {
-        return level != null && level == left.get();
+        return AtmosClient.leaving(level);
     }
 }

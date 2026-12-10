@@ -99,6 +99,12 @@ public final class EmitterColors {
         VANILLA.put("ender_chest", rgb(0.6f, 1.1f, 1.0f));
         VANILLA.put("dragon_egg", rgb(0.9f, 0.6f, 1.3f));
         VANILLA.put("sea_pickle", rgb(0.85f, 1.15f, 0.9f));
+        // 0.14.0 (R-2): coral plants and fans give light with Lumis's coral light (CoralLight), each in its colour.
+        coral("tube", rgb(0.45f, 0.65f, 1.55f));
+        coral("brain", rgb(1.35f, 0.65f, 1.05f));
+        coral("bubble", rgb(0.95f, 0.5f, 1.5f));
+        coral("fire", rgb(1.55f, 0.45f, 0.35f));
+        coral("horn", rgb(1.3f, 1.15f, 0.4f));
 
         DYES.put("white", NEUTRAL);
         DYES.put("orange", rgb(1.4f, 0.8f, 0.35f));
@@ -166,7 +172,7 @@ public final class EmitterColors {
         gem(1.2f, 0.8f, 1.0f, "ametrine");
         gem(1.3f, 0.6f, 0.9f, "agate");
         gem(1.35f, 0.75f, 0.85f, "morganite", "rose_quartz");
-        gem(1.4f, 0.7f, 0.6f, "coral");
+        // 0.14.0 (R-2): not "coral": it turned every coral salmon; modded coral takes its texture colour.
         gem(0.85f, 0.95f, 1.2f, "moonstone");
         gem(1.1f, 1.0f, 0.95f, "opal", "ammolite", "pearl", "quartz", "black_diamond", "onyx", "tektite");
     }
@@ -194,6 +200,12 @@ public final class EmitterColors {
 
     private static float[] rgb(float r, float g, float b) {
         return new float[]{r, g, b};
+    }
+
+    private static void coral(String kind, float[] tint) {
+        VANILLA.put(kind + "_coral", tint);
+        VANILLA.put(kind + "_coral_fan", tint);
+        VANILLA.put(kind + "_coral_wall_fan", tint);
     }
 
     private static void gem(float r, float g, float b, String... names) {
@@ -257,6 +269,9 @@ public final class EmitterColors {
                 if (System.nanoTime() - start > budgetNs) {
                     break;
                 }
+            } else if ((prewarmCursor & 511) == 0 && System.nanoTime() - start > budgetNs) {
+                // 0.14.0 (TA-17c): the budget also holds across long runs of states that give no light.
+                break;
             }
         }
         if (prewarmCursor >= size) {

@@ -51,8 +51,8 @@ final class FarHue {
      * Reports from NeoVoxy's mesh threads, the latest per section (0.13.2: queued without a bound before, so a full LOD
      * rebuild could buffer tens of MB of copies faster than {@link #REPORT_BUDGET} per frame took them).
      */
-    private static final com.solarbiscuit.atmosphera.lumis.util.LatestQueue<Report> REPORTS =
-            new com.solarbiscuit.atmosphera.lumis.util.LatestQueue<>();
+    private static final com.solarbiscuit.atmosphera.lib.util.LatestQueue<Report> REPORTS =
+            new com.solarbiscuit.atmosphera.lib.util.LatestQueue<>();
     private static final ConcurrentLinkedQueue<Result> RESULTS = new ConcurrentLinkedQueue<>();
     /** Brick buffers returned after upload (render thread offers, the worker takes); never full in practice. */
     private static final java.util.concurrent.ArrayBlockingQueue<byte[]> FREE_OUT = new java.util.concurrent.ArrayBlockingQueue<>(64);
@@ -62,6 +62,9 @@ final class FarHue {
     /** Per brick: the sections whose emitters reach it. */
     private static final Long2ObjectOpenHashMap<LongOpenHashSet> BRICK_SECTIONS = new Long2ObjectOpenHashMap<>();
     private static final LongLinkedOpenHashSet DIRTY = new LongLinkedOpenHashSet();
+    /** 0.14.0 (TA-13.1): bricks handed to the worker and not yet back. */
+    private static final java.util.concurrent.atomic.AtomicInteger IN_FLIGHT = new java.util.concurrent.atomic.AtomicInteger();
+    private static final int MAX_IN_FLIGHT = 32;
 
     private static ExecutorService worker;
     private static int texture;
@@ -70,6 +73,9 @@ final class FarHue {
     private static boolean[] nonZero;
     private static int nextGeneration;
     private static int centreX = Integer.MIN_VALUE;
+    /** 0.14.2: the window centre in blocks for the mesh threads' range test ({@link #NO_CENTRE} while unknown). */
+    private static final long NO_CENTRE = Long.MIN_VALUE;
+    private static volatile long reportCentre = NO_CENTRE;
     private static int centreY;
     private static int centreZ;
     private static ByteBuffer upload;
@@ -107,12 +113,25 @@ final class FarHue {
 
             @Override
             public void sectionEmitters(int lod, int sx, int sy, int sz, long[] emitters, int count) {
-                // The array is the section's stored emitter list (kept until the next report replaces it).
-                int[] world = count == 0 ? NO_EMITTERS : new int[count * 4];
                 int voxel = 1 << lod;
                 int ox = (sx << 5) << lod;
                 int oy = (sy << 5) << lod;
                 int oz = (sz << 5) << lod;
+                // 0.14.2 (audit): a section with emitters wholly beyond the kept range is dropped before its list is
+                // built; prune() would forget it at the next window move anyway (0.9 MB/s of int[] in the audit JFR).
+                // An empty report still goes through: it may clear a stored section.
+                long centre = reportCentre;
+                if (count > 0 && centre != NO_CENTRE) {
+                    int size = 32 << lod;
+                    int camX = (int) (centre >> 32), camZ = (int) centre;
+                    int dx = Math.max(Math.max(ox - camX, camX - (ox + size - 1)), 0);
+                    int dz = Math.max(Math.max(oz - camZ, camZ - (oz + size - 1)), 0);
+                    if (dx > KEEP_BLOCKS || dz > KEEP_BLOCKS) {
+                        return;
+                    }
+                }
+                // The array is the section's stored emitter list (kept until the next report replaces it).
+                int[] world = count == 0 ? NO_EMITTERS : new int[count * 4];
                 for (int i = 0; i < count; i++) {
                     long e = emitters[i];
                     int index = (int) (e & 0x7FFF);
@@ -148,7 +167,8 @@ final class FarHue {
         nonZero = new boolean[slots];
         texture = GpuResources.texture("Lumis far light colour");
         int previousUnit = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
-        GL13C.glActiveTexture(GL13C.GL_TEXTURE14);
+        // 0.14.0 (TA-13.3): the claimed LOD unit (was 14 always).
+        GL13C.glActiveTexture(GL13C.GL_TEXTURE0 + com.solarbiscuit.atmosphera.lumis.util.LodTextureUnits.HUE_FAR);
         int previous = GL11C.glGetInteger(GL12C.GL_TEXTURE_BINDING_3D);
         GL11C.glBindTexture(GL12C.GL_TEXTURE_3D, texture);
         GL11C.glTexParameteri(GL12C.GL_TEXTURE_3D, GL11C.GL_TEXTURE_MIN_FILTER, GL11C.GL_LINEAR);
@@ -156,11 +176,10 @@ final class FarHue {
         GL11C.glTexParameteri(GL12C.GL_TEXTURE_3D, GL11C.GL_TEXTURE_WRAP_S, GL11C.GL_REPEAT);
         GL11C.glTexParameteri(GL12C.GL_TEXTURE_3D, GL11C.GL_TEXTURE_WRAP_T, GL11C.GL_REPEAT);
         GL11C.glTexParameteri(GL12C.GL_TEXTURE_3D, GL12C.GL_TEXTURE_WRAP_R, GL11C.GL_REPEAT);
-        ByteBuffer zeros = MemoryUtil.memCalloc(NXZ * NY * NXZ * 4);
+        // 0.14.0 (TA-13.3): cleared by the driver (GL 4.4+), not from a 2 MB zero buffer.
         HueVolume.beginUnpack();
-        GL12C.glTexImage3D(GL12C.GL_TEXTURE_3D, 0, GL11C.GL_RGBA8, NXZ, NY, NXZ, 0, GL11C.GL_RGBA, GL11C.GL_UNSIGNED_BYTE, zeros);
+        HueVolume.allocateZeroed3D(texture, GL11C.GL_RGBA8, GL11C.GL_RGBA, 4, NXZ, NY);
         HueVolume.endUnpack();
-        MemoryUtil.memFree(zeros);
         GL11C.glBindTexture(GL12C.GL_TEXTURE_3D, previous);
         GL13C.glActiveTexture(previousUnit);
         GpuResources.textureBytes(texture, (long) NXZ * NY * NXZ * 4);
@@ -176,6 +195,7 @@ final class FarHue {
             });
         }
         centreX = Integer.MIN_VALUE;
+        reportCentre = NO_CENTRE;
     }
 
     static void setWanted(boolean on) {
@@ -191,6 +211,7 @@ final class FarHue {
         RESULTS.clear();
         DIRTY.clear();
         centreX = Integer.MIN_VALUE;
+        reportCentre = NO_CENTRE;
     }
 
     /** World change: forget every report. */
@@ -199,6 +220,10 @@ final class FarHue {
         SECTIONS.clear();
         BRICK_SECTIONS.clear();
         DIRTY.clear();
+        // 0.14.0 (TA-12.2): a big world's tables shrink back when it is left.
+        SECTIONS.trim();
+        BRICK_SECTIONS.trim();
+        DIRTY.trim();
     }
 
     private static long sectionKey(int lod, int sx, int sy, int sz) {
@@ -228,6 +253,7 @@ final class FarHue {
             centreX = cx;
             centreY = cy;
             centreZ = cz;
+            reportCentre = (long) (cx * BRICK_BLOCKS) << 32 | (cz * BRICK_BLOCKS & 0xFFFFFFFFL);
             prune();
             for (int y = 0; y < BY; y++) {
                 for (int z = 0; z < BXZ; z++) {
@@ -243,7 +269,8 @@ final class FarHue {
             }
         }
         int scheduled = 0;
-        while (!DIRTY.isEmpty() && scheduled < 16) {
+        // 0.14.0 (TA-13.1): at most MAX_IN_FLIGHT bricks wait on the worker (a moving camera queued hundreds).
+        while (!DIRTY.isEmpty() && scheduled < 16 && IN_FLIGHT.get() < MAX_IN_FLIGHT) {
             long key = DIRTY.removeFirstLong();
             int bx = (int) (key << 0 >> 42);
             int by = (int) (key << 22 >> 44);
@@ -354,7 +381,8 @@ final class FarHue {
                             BRICK_SECTIONS.remove(brick);
                         }
                     }
-                    if (texture != 0) {
+                    // 0.14.0 (TA-13.2): only bricks in the window (the window move queues the others).
+                    if (texture != 0 && centreX != Integer.MIN_VALUE && inWindow(bx, by, bz)) {
                         DIRTY.add(brick);
                     }
                 }
@@ -383,8 +411,9 @@ final class FarHue {
         }
         int[][] lists = new int[set.size()][];
         int n = 0;
-        for (long s : set) {
-            int[] e = SECTIONS.get(s);
+        // 0.13.8: nextLong (the for-each boxed every key through Iterator<Long>).
+        for (it.unimi.dsi.fastutil.longs.LongIterator i = set.iterator(); i.hasNext(); ) {
+            int[] e = SECTIONS.get(i.nextLong());
             if (e != null) {
                 lists[n++] = e;
             }
@@ -393,7 +422,14 @@ final class FarHue {
         int ox = bx * BRICK_BLOCKS;
         int oy = by * BRICK_BLOCKS;
         int oz = bz * BRICK_BLOCKS;
-        worker.execute(() -> RESULTS.add(new Result(slot, gen, compute(use, ox, oy, oz))));
+        IN_FLIGHT.incrementAndGet();
+        worker.execute(() -> {
+            try {
+                RESULTS.add(new Result(slot, gen, compute(use, ox, oy, oz)));
+            } finally {
+                IN_FLIGHT.decrementAndGet();
+            }
+        });
     }
 
     private static void recycle(byte[] rgba) {

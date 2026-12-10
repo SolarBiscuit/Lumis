@@ -16,8 +16,8 @@ import java.util.Map;
 
 /**
  * Per-dimension light profiles from {@code config/Atmosphera/lumis-dimensions.json}, keyed by dimension id
- * with a {@code default} entry. The file is written with defaults when missing and re-read when it changes (checked
- * at most once a second). Render thread.
+ * with a {@code default} entry. The file is written with defaults when missing. 0.14.0 (TA-16): read when a level is
+ * entered and on {@code /atmosphera reload} (it was checked once a second on the render thread). Render thread.
  */
 public final class DimensionProfiles {
     /**
@@ -52,7 +52,8 @@ public final class DimensionProfiles {
 
     private static Map<String, Profile> profiles = Map.of();
     private static Profile fallback = Profile.OVERWORLD;
-    private static long checkedAt;
+    /** 0.14.0 (TA-16): look at the file on the next {@link #get}. */
+    private static volatile boolean reloadDue = true;
     private static long modified = -1;
     private static Level lastLevel;
     private static Profile lastProfile = Profile.OVERWORLD;
@@ -63,12 +64,17 @@ public final class DimensionProfiles {
     /** 0.13.2: the client left a level; the next {@link #get} looks its profile up again. */
     public static void forgetLevel() {
         lastLevel = null;
+        reloadDue = true;
+    }
+
+    /** 0.14.0 (TA-16): {@code /atmosphera reload}: the file is read again (if it changed) on the next frame. */
+    public static void reload() {
+        reloadDue = true;
     }
 
     public static Profile get(Level level) {
-        long now = System.currentTimeMillis();
-        if (now - checkedAt > 1000) {
-            checkedAt = now;
+        if (reloadDue) {
+            reloadDue = false;
             if (reloadIfChanged()) {
                 lastLevel = null;
             }

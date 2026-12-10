@@ -45,6 +45,11 @@ public final class ParticleTint {
         computed = 0;
     }
 
+    /** 0.13.8: whether particles are tinted at all (tested before the caller computes the particle's light). */
+    public static boolean enabled() {
+        return ColoredLight.cfgParticles && ColoredLight.running();
+    }
+
     /**
      * The colour multiplier for a particle at (x, y, z) into {@code out}; false when neutral (draw unchanged).
      * {@code ownLight}: the particle's packed light value (its block level 15 means it gives light itself).

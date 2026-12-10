@@ -10,7 +10,6 @@ import com.solarbiscuit.atmosphera.lib.world.SectionReader;
 import com.solarbiscuit.atmosphera.lumis.Lumis;
 import com.solarbiscuit.atmosphera.lumis.LumisConfig;
 import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
-import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
@@ -71,6 +70,8 @@ public final class OccupancyVolume {
     private static long windowFor = Long.MIN_VALUE;
     private static final LongLinkedOpenHashSet QUEUE = new LongLinkedOpenHashSet(512);
     private static ByteBuffer upload;
+    /** 0.13.8: one int view of {@link #upload} (a new view was made per upload). */
+    private static java.nio.IntBuffer uploadInts;
     private static final int[] WORDS = new int[WORDS_PER_SECTION];
     private static final SectionReader READER = new SectionReader();
     private static byte[] idClass = new byte[256];
@@ -142,6 +143,11 @@ public final class OccupancyVolume {
                 return;
             }
         }
+        // 0.13.8: nothing queued and the window where it was: no upload this frame, so no unpack state either (it
+        // cost a glGet and seven glPixelStorei every frame).
+        if (running && QUEUE.isEmpty() && cameraSection(mc) == windowFor) {
+            return;
+        }
         // Tight unpacking for every upload below: vanilla leaves a row length set after its own uploads, and with it
         // the driver read far past the 512-byte section buffer (an access violation in the AMD driver).
         com.solarbiscuit.atmosphera.lib.gpu.Uploads.begin(4);
@@ -158,17 +164,18 @@ public final class OccupancyVolume {
     }
 
     private static void track(Minecraft mc, ClientLevel level) {
-        Camera camera = mc.gameRenderer.getMainCamera();
-        BlockPos pos = camera.getBlockPosition();
-        int cx = SectionPos.blockToSectionCoord(pos.getX());
-        int cy = SectionPos.blockToSectionCoord(pos.getY());
-        int cz = SectionPos.blockToSectionCoord(pos.getZ());
-        long here = SectionPos.asLong(cx, cy, cz);
+        long here = cameraSection(mc);
         if (here != windowFor) {
             windowFor = here;
-            moveWindow(cx - SX / 2, cy - 1, cz - SZ / 2);
+            moveWindow(SectionPos.x(here) - SX / 2, SectionPos.y(here) - 1, SectionPos.z(here) - SZ / 2);
         }
         drain(level);
+    }
+
+    private static long cameraSection(Minecraft mc) {
+        BlockPos pos = mc.gameRenderer.getMainCamera().getBlockPosition();
+        return SectionPos.asLong(SectionPos.blockToSectionCoord(pos.getX()), SectionPos.blockToSectionCoord(pos.getY()),
+                SectionPos.blockToSectionCoord(pos.getZ()));
     }
 
     /** A block changed (render thread): its section is rescanned when the change opens or closes it to sunlight. */
@@ -183,9 +190,31 @@ public final class OccupancyVolume {
         }
     }
 
+    /** 0.14.0 (TA-15.2): per block-state id, 0 = not asked yet, 1 = open, 2 = solid. Render thread; reset per level. */
+    private static byte[] solidCache = new byte[0];
+
     private static boolean solid(BlockState state) {
-        return !state.isAir() && !(state.getBlock() instanceof LiquidBlock)
-                && !state.propagatesSkylightDown(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
+        int id = net.minecraft.world.level.block.Block.getId(state);
+        byte[] cache = solidCache;
+        if (id >= 0 && id < cache.length && cache[id] != 0) {
+            return cache[id] == 2;
+        }
+        boolean solid;
+        try {
+            solid = !state.isAir() && !(state.getBlock() instanceof LiquidBlock)
+                    && !state.propagatesSkylightDown(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
+        } catch (RuntimeException e) {
+            // A modded block that needs a real level to answer: solid, as an unscanned section.
+            solid = true;
+        }
+        if (id >= 0) {
+            if (id >= cache.length) {
+                cache = Arrays.copyOf(cache, Math.max(net.minecraft.world.level.block.Block.BLOCK_STATE_REGISTRY.size(), id + 1));
+                solidCache = cache;
+            }
+            cache[id] = (byte) (solid ? 2 : 1);
+        }
+        return solid;
     }
 
     private static int slotOf(int sx, int sy, int sz) {
@@ -196,6 +225,29 @@ public final class OccupancyVolume {
         wx0 = x0;
         wy0 = y0;
         wz0 = z0;
+        // 0.14.0 (TA-8.2): a window that changes whole (the first frame, a teleport) is reset to solid with one clear
+        // (or not at all right after create(), which fills it so) instead of 256 section uploads.
+        int changed = 0;
+        for (int z = z0; z < z0 + SZ; z++) {
+            for (int y = y0; y < y0 + SY; y++) {
+                for (int x = x0; x < x0 + SX; x++) {
+                    if (SLOT_KEY[slotOf(x, y, z)] != SectionPos.asLong(x, y, z)) {
+                        changed++;
+                    }
+                }
+            }
+        }
+        boolean whole = changed == SLOTS;
+        if (whole && !freshlyCreated) {
+            try (org.lwjgl.system.MemoryStack stack = org.lwjgl.system.MemoryStack.stackPush()) {
+                org.lwjgl.opengl.GL44C.glClearTexImage(texture, 0, GL30C.GL_RED_INTEGER, GL11C.GL_UNSIGNED_INT,
+                        stack.ints(-1));
+            }
+        }
+        freshlyCreated = false;
+        if (whole) {
+            Arrays.fill(WORDS, -1);
+        }
         for (int z = z0; z < z0 + SZ; z++) {
             for (int y = y0; y < y0 + SY; y++) {
                 for (int x = x0; x < x0 + SX; x++) {
@@ -204,8 +256,10 @@ public final class OccupancyVolume {
                     if (SLOT_KEY[slot] != key) {
                         SLOT_KEY[slot] = key;
                         // Unknown until scanned: solid, the horizon map's own answer.
-                        Arrays.fill(WORDS, -1);
-                        uploadSection(x, y, z);
+                        if (!whole) {
+                            Arrays.fill(WORDS, -1);
+                            uploadSection(x, y, z);
+                        }
                         QUEUE.add(key);
                     }
                 }
@@ -269,6 +323,26 @@ public final class OccupancyVolume {
                 Arrays.fill(idStamp, 0);
                 stamp = 1;
             }
+            // 0.13.8: a small palette is classified first. With no solid entry the section is all open, with only
+            // solid entries all solid (every block's id is in the palette), and neither needs the 4096-id walk.
+            if (size <= 256) {
+                int solids = 0;
+                for (int id = 0; id < size; id++) {
+                    boolean solid = solid(READER.valueFor(id));
+                    idStamp[id] = stamp;
+                    idClass[id] = (byte) (solid ? 1 : 0);
+                    if (solid) {
+                        solids++;
+                    }
+                }
+                if (solids == 0) {
+                    return;
+                }
+                if (solids == size) {
+                    Arrays.fill(WORDS, -1);
+                    return;
+                }
+            }
             COLLECT.index = 0;
             READER.forEachId(COLLECT);
             return;
@@ -313,8 +387,9 @@ public final class OccupancyVolume {
     }
 
     private static void uploadSection(int sx, int sy, int sz) {
+        uploadInts.clear();
+        uploadInts.put(WORDS);
         upload.clear();
-        upload.asIntBuffer().put(WORDS);
         upload.limit(WORDS_PER_SECTION * 4);
         // Word coordinates: x (sx & 7) * 4, y (sy & 3) * 8, z (sz & 7) * 4.
         com.solarbiscuit.atmosphera.lib.gpu.AtmosGl.texSubImage3D(15, texture, (sx & (SX - 1)) * 4, (sy & (SY - 1)) * 8,
@@ -340,13 +415,20 @@ public final class OccupancyVolume {
         GL13C.glActiveTexture(previousUnit);
         if (upload == null) {
             upload = MemoryUtil.memAlloc(WORDS_PER_SECTION * 4).order(java.nio.ByteOrder.nativeOrder());
+            uploadInts = upload.asIntBuffer();
         }
         Arrays.fill(SLOT_KEY, Long.MIN_VALUE);
         windowFor = Long.MIN_VALUE;
         QUEUE.clear();
         scanned = 0;
         logged = false;
+        freshlyCreated = true;
+        // Block-state ids may differ in the next world.
+        solidCache = new byte[0];
     }
+
+    /** 0.14.0 (TA-8.2): the texture still holds create()'s fill (all solid). */
+    private static boolean freshlyCreated;
 
     /**
      * 0.13.4: the client left a level (lib hook): nothing of it is kept. At shutdown the library has already freed the

@@ -6,8 +6,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
-import java.util.HashMap;
-import java.util.Map;
 
 /**
  * 0.13.0: the block another block holds, for light colours. Amendments' wall lantern (and other Moonlight "mimic"
@@ -16,8 +14,27 @@ import java.util.Map;
  * looked up once per block entity class. Render thread.
  */
 final class HeldBlocks {
-    private static final Map<Class<?>, MethodHandle> HANDLES = new HashMap<>();
     private static final MethodHandle NONE = MethodHandles.constant(Object.class, null);
+
+    /** One looked-up handle per block entity class; NONE once it failed. */
+    private static final class Slot {
+        volatile MethodHandle handle;
+
+        Slot(MethodHandle handle) {
+            this.handle = handle;
+        }
+    }
+
+    /**
+     * 0.14.0 (TA-15.4): a {@link ClassValue} instead of a map keyed by class, so a block entity class of a mod is not
+     * kept alive by Lumis (and the lookup needs no map hashing).
+     */
+    private static final ClassValue<Slot> HANDLES = new ClassValue<>() {
+        @Override
+        protected Slot computeValue(Class<?> type) {
+            return new Slot(find(type));
+        }
+    };
 
     private HeldBlocks() {
     }
@@ -27,7 +44,8 @@ final class HeldBlocks {
         if (entity == null) {
             return null;
         }
-        MethodHandle handle = HANDLES.computeIfAbsent(entity.getClass(), HeldBlocks::find);
+        Slot slot = HANDLES.get(entity.getClass());
+        MethodHandle handle = slot.handle;
         if (handle == NONE) {
             return null;
         }
@@ -35,7 +53,7 @@ final class HeldBlocks {
             Object value = handle.invoke(entity);
             return value instanceof BlockState state && !state.isAir() ? state : null;
         } catch (Throwable t) {
-            HANDLES.put(entity.getClass(), NONE);
+            slot.handle = NONE;
             return null;
         }
     }

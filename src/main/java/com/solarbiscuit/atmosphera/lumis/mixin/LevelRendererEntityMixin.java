@@ -18,4 +18,13 @@ public abstract class LevelRendererEntityMixin {
                               MultiBufferSource buffers, CallbackInfo ci) {
         ColoredLight.putEntity(entity);
     }
+
+    /**
+     * 0.14.0 (TA-9.1): forgotten when the world's entity call returns, so an entity whose dispatcher call was skipped
+     * (another mod cancelling it) never tints the next dispatcher call made outside the entity loop (GUI, item frames).
+     */
+    @Inject(method = "renderEntity", at = @At("RETURN"))
+    private void lumis$entityDone(CallbackInfo ci) {
+        ColoredLight.takeEntity();
+    }
 }

@@ -1,6 +1,6 @@
 package com.solarbiscuit.atmosphera.lumis.atmosphere;
 
-import com.solarbiscuit.atmosphera.lib.compat.voxy.VoxyBridge;
+import com.solarbiscuit.atmosphera.lib.compat.lod.LodFogChain;
 import net.minecraft.client.Minecraft;
 
 /**
@@ -15,14 +15,21 @@ import net.minecraft.client.Minecraft;
  * <p>
  * The parameters come from the last frame's march ({@link LightShafts}); without a fresh march (mist off, sun down,
  * under water, shafts off) the hook does nothing and NeoVoxy's fog stays as it was.
+ * <p>
+ * 0.13.11: a provider in the lib's LOD fog chain ({@link LodFogChain}, lib 0.12.0) instead of the deprecated single
+ * handler, so it shares NeoVoxy's composite with other mods' fog (Atmosphera's haze owns the LOD fog since 0.16.2; this
+ * mist never does). Its two vec4s are wherever the chain puts them.
  */
 final class LodFog {
-    /** Statements inside NeoVoxy's {@code voxyExt_fog(inout vec3 colour, vec3 position, float dist, inout float builtIn)}. */
+    /**
+     * Statements inside NeoVoxy's {@code voxyExt_fog(inout vec3 colour, vec3 position, float dist, inout float builtIn)};
+     * {@code %1$d} and {@code %2$d} are this provider's two vec4s in {@code voxyExt_fogData}.
+     */
     private static final String GLSL = """
-            // Lumis: the light shafts' mist past the march limit. voxyExt_fogData[0]: density, 1 / height scale,
-            // sea level minus camera y, march limit; [1]: rgb haze colour, w: mist share (0 = off).
-            if (voxyExt_fogData[1].w > 0.0) {
-                vec4 lumisM = voxyExt_fogData[0];
+            // Lumis: the light shafts' mist past the march limit. voxyExt_fogData[%1$d]: density, 1 / height scale,
+            // sea level minus camera y, march limit; [%2$d]: rgb haze colour, w: mist share (0 = off).
+            if (voxyExt_fogData[%2$d].w > 0.0) {
+                vec4 lumisM = voxyExt_fogData[%1$d];
                 if (dist > lumisM.w) {
                     float lumisDy = position.y / max(dist, 1e-3);
                     float lumisA0 = max(-lumisM.z + lumisM.w * lumisDy, 0.0);
@@ -30,8 +37,8 @@ final class LodFog {
                     float lumisE0 = exp(-lumisA0 * lumisM.y);
                     float lumisAvg = abs(lumisA1 - lumisA0) < 0.01 ? lumisE0
                             : (lumisE0 - exp(-lumisA1 * lumisM.y)) / ((lumisA1 - lumisA0) * lumisM.y);
-                    float lumisCover = voxyExt_fogData[1].w * (1.0 - exp(-lumisM.x * (dist - lumisM.w) * lumisAvg));
-                    colour = mix(colour, voxyExt_fogData[1].rgb, lumisCover);
+                    float lumisCover = voxyExt_fogData[%2$d].w * (1.0 - exp(-lumisM.x * (dist - lumisM.w) * lumisAvg));
+                    colour = mix(colour, voxyExt_fogData[%2$d].rgb, lumisCover);
                     builtIn *= 1.0 - lumisCover;
                 }
             }
@@ -40,28 +47,39 @@ final class LodFog {
     private LodFog() {
     }
 
-    /** Mod construction (NeoVoxy builds its composite shaders with the hook). */
+    /** Mod construction (NeoVoxy builds its composite shaders with the chain). */
     static void register() {
-        VoxyBridge.setLodFog(new VoxyBridge.LodFog() {
+        LodFogChain.register(new LodFogChain.Provider() {
             @Override
-            public String glsl() {
-                return GLSL;
+            public String id() {
+                return "lumis:shaft_mist";
             }
 
             @Override
-            public void data(float[] out) {
+            public int vec4s() {
+                return 2;
+            }
+
+            @Override
+            public String glsl(int base) {
+                return String.format(java.util.Locale.ROOT, GLSL, base, base + 1);
+            }
+
+            @Override
+            public void data(float[] out, int base) {
                 if (!LightShafts.tailFresh()) {
                     return;
                 }
                 double camY = Minecraft.getInstance().gameRenderer.getMainCamera().getPosition().y;
-                out[0] = LightShafts.tailDensity;
-                out[1] = 1f / 32f;
-                out[2] = (float) (LightShafts.tailBase - camY);
-                out[3] = LightShafts.tailLimit;
-                out[4] = LightShafts.TAIL_COLOUR[0];
-                out[5] = LightShafts.TAIL_COLOUR[1];
-                out[6] = LightShafts.TAIL_COLOUR[2];
-                out[7] = LightShafts.tailMist;
+                int i = base * 4;
+                out[i] = LightShafts.tailDensity;
+                out[i + 1] = 1f / 32f;
+                out[i + 2] = (float) (LightShafts.tailBase - camY);
+                out[i + 3] = LightShafts.tailLimit;
+                out[i + 4] = LightShafts.TAIL_COLOUR[0];
+                out[i + 5] = LightShafts.TAIL_COLOUR[1];
+                out[i + 6] = LightShafts.TAIL_COLOUR[2];
+                out[i + 7] = LightShafts.tailMist;
             }
         });
     }

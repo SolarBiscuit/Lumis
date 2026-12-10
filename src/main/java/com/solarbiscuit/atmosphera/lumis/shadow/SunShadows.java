@@ -45,6 +45,12 @@ public final class SunShadows {
 
     private static boolean running;
     private static ClientLevel farLevel;
+    /** 0.13.8: options the per-entity path reads, taken once per frame in {@link #update} (were read per entity). */
+    private static boolean entityShadows;
+    private static float sunStrength;
+    private static float shadeDepth;
+    private static float softness;
+    private static float strength;
 
     private SunShadows() {
     }
@@ -143,16 +149,20 @@ public final class SunShadows {
                 HorizonMap.release();
                 ColumnField.stop(SunShadows.class);
             }
-            FarShadows.update(false, 0, 0, 0f, 0f, 0f);
+            FarShadows.update(false, 0f, 0f, 0f);
             return;
         }
         running = true;
+        entityShadows = LumisConfig.entityShadows.get();
+        sunStrength = LumisConfig.sunStrength.get().floatValue();
+        shadeDepth = LumisConfig.shadeDepth.get().floatValue();
+        softness = LumisConfig.shadowSoftness.get().floatValue();
+        strength = LumisConfig.shadowStrength.get().floatValue();
         // The heightfield is the lib's column field since Lumis 0.7.0 (lib 0.5.0): shared with Torrente and Gale.
         ColumnField.use(SunShadows.class, level, LumisConfig.shadowQuality.get().size);
         HorizonMap.update(SunModel.dirX, SunModel.dirY, SunModel.dirZ, LumisConfig.shadowQuality.get().interval);
-        Vec3 cam = mc.gameRenderer.getMainCamera().getPosition();
         FarShadows.update(LumisConfig.lodShadows.get() && LumisConfig.shadowQuality.get() != Quality.LOW,
-                cam.x, cam.z, SunModel.dirX, SunModel.dirY, SunModel.dirZ);
+                SunModel.dirX, SunModel.dirY, SunModel.dirZ);
     }
 
     /**
@@ -161,7 +171,7 @@ public final class SunShadows {
      * is touched.
      */
     public static int entityLight(Entity entity, float partial, int packed) {
-        if (!running || !HorizonMap.valid || !LumisConfig.entityShadows.get() || SunModel.strength <= 0f) {
+        if (!running || !HorizonMap.valid || !entityShadows || SunModel.strength <= 0f) {
             return packed;
         }
         int skyUv = (packed >>> 16) & 0xFFFF;
@@ -178,8 +188,8 @@ public final class SunShadows {
         if (vis >= 0.999f) {
             return packed;
         }
-        float strength = SunModel.strength * LumisConfig.sunStrength.get().floatValue();
-        float loss = 0.6f * LumisConfig.shadeDepth.get().floatValue() * (1f - vis) * strength;
+        float sun = SunModel.strength * sunStrength;
+        float loss = 0.6f * shadeDepth * (1f - vis) * sun;
         int blockUv = packed & 0xFFFF;
         // Entity shaders fetch whole light levels (texelFetch(UV2 / 16)), so round to one.
         int sky = Math.round(LightmapGrader.shadowedSky(blockUv / 16f, skyUv / 16f, loss));
@@ -206,7 +216,8 @@ public final class SunShadows {
             float tan = HorizonMap.sameDirection ? HorizonMap.tanNow : HorizonMap.tan;
             float dx = HorizonMap.dirX;
             float dz = HorizonMap.dirZ;
-            double room = ColumnField.maxTop() - y + 2.0;
+            float maxTop = ColumnField.maxTop();
+            double room = maxTop - y + 2.0;
             if (room <= 0) {
                 return 1f;
             }
@@ -222,13 +233,18 @@ public final class SunShadows {
                         bestT = t;
                     }
                 }
+                // 0.13.8: no later column can beat the best (each is at most maxTop - (t' - 0.5) tan with t' > t,
+                // and best only moves on a strictly higher value), so the result is the same as the full march.
+                if (tan > 0f && best >= maxTop - (t + 0.5f) * tan) {
+                    break;
+                }
             }
             double along = (x - ix - 0.5) * dx + (z - iz - 0.5) * dz;
             double s = best + along * tan;
-            float penumbra = 0.04f + bestT * 0.04f * LumisConfig.shadowSoftness.get().floatValue();
+            float penumbra = 0.04f + bestT * 0.04f * softness;
             vis = (float) Mth.clamp((y - s) / penumbra + 0.5, 0.0, 1.0);
         }
-        float fade = (float) Math.min(1.0, edge / 32.0) * LumisConfig.shadowStrength.get().floatValue();
+        float fade = (float) Math.min(1.0, edge / 32.0) * strength;
         return 1f - (1f - vis) * fade;
     }
 }

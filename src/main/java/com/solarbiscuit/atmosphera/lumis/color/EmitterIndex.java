@@ -12,7 +12,6 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
 
-import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.function.IntConsumer;
 
@@ -33,7 +32,29 @@ final class EmitterIndex {
     private static final int[] NONE = new int[0];
 
     private static final Long2ObjectOpenHashMap<int[]> SECTIONS = new Long2ObjectOpenHashMap<>();
-    private static final ArrayDeque<LevelChunk> QUEUE = new ArrayDeque<>();
+    /**
+     * 0.14.0 (TA-12.1): chunks waiting for their scan, by key (the chunk is looked up when its turn comes, and an
+     * unloaded chunk's key is removed), so the queue never holds an unloaded chunk.
+     */
+    private static final LongLinkedOpenHashSet QUEUE = new LongLinkedOpenHashSet(1024);
+    /**
+     * 0.14.0 (TA-15.1): block classes whose light depends on their position (Forge's level-aware
+     * {@code getLightEmission(state, level, pos)}, as FramedBlocks' camouflaged blocks): their sections are scanned
+     * block by block with the level-aware light.
+     */
+    private static final ClassValue<Boolean> POS_LIGHT = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            try {
+                return type.getMethod("getLightEmission", BlockState.class, net.minecraft.world.level.BlockGetter.class,
+                        BlockPos.class).getDeclaringClass() != net.minecraftforge.common.extensions.IForgeBlock.class;
+            } catch (NoSuchMethodException | RuntimeException | LinkageError e) {
+                return false;
+            }
+        }
+    };
+    /** 0.14.0 (TA-17g): render thread only. */
+    private static final BlockPos.MutableBlockPos POS = new BlockPos.MutableBlockPos();
     /** Emitters of the section being scanned (render thread), copied to an exact-size array when stored. */
     private static final int[] FOUND = new int[16 * 16 * 16];
     /** Sections whose emitters changed by a block change, rescanned once in the next drain. */
@@ -69,7 +90,16 @@ final class EmitterIndex {
         QUEUE.clear();
         RESCAN.clear();
         LATER.clear();
+        // 0.14.0 (TA-12.2): a big world's tables shrink back when it is left.
+        SECTIONS.trim();
+        QUEUE.trim(1024);
+        LATER.trim();
         verifyLeft = 64;
+    }
+
+    /** 0.14.0 (TA-15.1): a state whose light may depend on where it is (it has a block entity and overrides it). */
+    private static boolean posLight(BlockState state) {
+        return state.hasBlockEntity() && POS_LIGHT.get(state.getBlock().getClass());
     }
 
     static int size() {
@@ -82,12 +112,12 @@ final class EmitterIndex {
     }
 
     static void onChunkLoad(LevelChunk chunk) {
-        QUEUE.add(chunk);
+        QUEUE.add(chunk.getPos().toLong());
     }
 
     static void onChunkUnload(LevelChunk chunk, Listener listener) {
-        // A queued chunk that was unloaded is skipped when it comes up in drain (no O(n) removal here).
         ChunkPos pos = chunk.getPos();
+        QUEUE.remove(pos.toLong());
         int minSection = chunk.getMinSection();
         for (int i = 0; i < chunk.getSectionsCount(); i++) {
             if (SECTIONS.remove(SectionPos.asLong(pos.x, minSection + i, pos.z)) != null) {
@@ -100,12 +130,13 @@ final class EmitterIndex {
     static void drain(ClientLevel level, Listener listener) {
         long start = System.nanoTime();
         if (!LATER.isEmpty()) {
-            var it = LATER.long2LongEntrySet().iterator();
-            while (it.hasNext()) {
-                var e = it.next();
+            // 0.13.8: the fast iterator reuses one entry (the entry-set iterator made one per element).
+            var due = it.unimi.dsi.fastutil.longs.Long2LongMaps.fastIterator(LATER);
+            while (due.hasNext()) {
+                var e = due.next();
                 if (start - e.getLongValue() >= 0L) {
                     RESCAN.add(e.getLongKey());
-                    it.remove();
+                    due.remove();
                 }
             }
         }
@@ -122,16 +153,21 @@ final class EmitterIndex {
             if (index < 0 || index >= chunk.getSectionsCount()) {
                 continue;
             }
+            // 0.13.8: only when the list changed (a holder's late look, 0.13.0, mostly finds the same emitters);
+            // the listener marks 27 sections of the colour volume for recomputing.
+            int[] before = SECTIONS.get(key);
             scan(level, chunk.getSection(index), sx, sy, sz);
-            listener.emittersChanged(sx, sy, sz);
+            if (!Arrays.equals(before, SECTIONS.get(key))) {
+                listener.emittersChanged(sx, sy, sz);
+            }
         }
         while (!QUEUE.isEmpty() && System.nanoTime() - start < SCAN_BUDGET_NS) {
-            LevelChunk chunk = QUEUE.poll();
-            ChunkPos pos = chunk.getPos();
-            if (chunk.getLevel().getChunkSource().getChunk(pos.x, pos.z, false) != chunk) {
-                // Unloaded (or replaced) since it was queued.
+            long chunkKey = QUEUE.removeFirstLong();
+            LevelChunk chunk = level.getChunkSource().getChunk(ChunkPos.getX(chunkKey), ChunkPos.getZ(chunkKey), false);
+            if (chunk == null) {
                 continue;
             }
+            ChunkPos pos = chunk.getPos();
             LevelChunkSection[] sections = chunk.getSections();
             int minSection = chunk.getMinSection();
             for (int i = 0; i < sections.length; i++) {
@@ -147,7 +183,8 @@ final class EmitterIndex {
      * in the next drain (once, however many of its blocks change in between).
      */
     static void onBlockChanged(BlockPos pos, BlockState oldState, BlockState newState) {
-        if (oldState.getLightEmission() == 0 && newState.getLightEmission() == 0) {
+        if (oldState.getLightEmission() == 0 && newState.getLightEmission() == 0 && !posLight(oldState)
+                && !posLight(newState)) {
             return;
         }
         long key = SectionPos.asLong(SectionPos.blockToSectionCoord(pos.getX()),
@@ -162,16 +199,23 @@ final class EmitterIndex {
     /** Rebuilds one section's entry; true when it has emitters. */
     private static boolean scan(ClientLevel level, LevelChunkSection section, int sx, int sy, int sz) {
         long key = SectionPos.asLong(sx, sy, sz);
-        if (section == null || section.hasOnlyAir() || !section.maybeHas(s -> s.getLightEmission() > 0)) {
+        if (section == null || section.hasOnlyAir()) {
+            return SECTIONS.remove(key) != null;
+        }
+        boolean byPosition = section.maybeHas(EmitterIndex::posLight);
+        if (!byPosition && !section.maybeHas(s -> s.getLightEmission() > 0)) {
             return SECTIONS.remove(key) != null;
         }
         int n;
         holderCount = 0;
-        if (READER.bind(section)) {
+        if (byPosition) {
+            n = scanStates(level, section, sx, sy, sz, FOUND);
+            holderCount = -1;
+        } else if (READER.bind(section)) {
             n = scanPalette();
             if (verifyLeft > 0) {
                 verifyLeft--;
-                int m = scanStates(section, CHECK);
+                int m = scanStates(level, section, sx, sy, sz, CHECK);
                 if (m != n || !Arrays.equals(FOUND, 0, n, CHECK, 0, m)) {
                     SectionReader.disable("emitter scan differed from getBlockState in section " + sx + " " + sy + " " + sz);
                     System.arraycopy(CHECK, 0, FOUND, 0, m);
@@ -180,7 +224,7 @@ final class EmitterIndex {
                 }
             }
         } else {
-            n = scanStates(section, FOUND);
+            n = scanStates(level, section, sx, sy, sz, FOUND);
             holderCount = -1;
         }
         if (n == 0) {
@@ -244,14 +288,20 @@ final class EmitterIndex {
         }
     }
 
-    /** The 0.5.10 path (one getBlockState per block): fallback and self-check; returns the count. */
-    private static int scanStates(LevelChunkSection section, int[] out) {
+    /**
+     * The 0.5.10 path (one getBlockState per block): fallback, self-check and (0.14.0, TA-15.1) sections with blocks
+     * whose light depends on their position; returns the count.
+     */
+    private static int scanStates(ClientLevel world, LevelChunkSection section, int sx, int sy, int sz, int[] out) {
         int n = 0;
         for (int y = 0; y < 16; y++) {
             for (int z = 0; z < 16; z++) {
                 for (int x = 0; x < 16; x++) {
                     BlockState state = section.getBlockState(x, y, z);
-                    int level = EmitterScale.level(state, state.getLightEmission());
+                    int raw = world != null && posLight(state)
+                            ? state.getLightEmission(world, POS.set(sx * 16 + x, sy * 16 + y, sz * 16 + z))
+                            : state.getLightEmission();
+                    int level = EmitterScale.level(state, raw);
                     if (level <= 0) {
                         continue;
                     }
@@ -272,7 +322,7 @@ final class EmitterIndex {
         if (level == null || holderCount == 0) {
             return;
         }
-        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        BlockPos.MutableBlockPos pos = POS;
         int count = holderCount < 0 ? n : holderCount;
         for (int k = 0; k < count; k++) {
             int i = holderCount < 0 ? k : HOLDERS[k];

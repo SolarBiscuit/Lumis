@@ -197,19 +197,27 @@ public final class LensEffects {
             GL11C.glDisable(GL11C.GL_BLEND);
             GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
             GL11C.glDisable(GL11C.GL_DEPTH_TEST);
-            // 1. Sun visibility, while the world depth is still there.
-            sunVis.bindWrite();
             GL13C.glActiveTexture(GL13C.GL_TEXTURE12);
             GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, scene.depthTexture());
-            GL20C.glUseProgram(sunVisProgram);
-            GL20C.glUniform1i(uSunVis[0], 12);
-            // Cloud transmittance (lib CloudCover, 0.10.7) on unit 13; unit 13 gets the scene colour next.
-            GL13C.glActiveTexture(GL13C.GL_TEXTURE13);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, com.solarbiscuit.atmosphera.lib.world.CloudCover.transmittanceTexture());
-            GL20C.glUniform1i(uSunVis[2], 13);
-            // Without a usable sun the disc is put off the screen, so every tap counts as covered (visibility 0).
-            GL20C.glUniform4f(uSunVis[1], flareFade > 0f ? sunU : -10f, flareFade > 0f ? sunV : -10f, aspect, SUN_DISC);
-            GlslPrograms.drawFullscreen();
+            // 1. Sun visibility, while the world depth is still there. 0.13.8: only with the sun on screen; the
+            // bright pass (sun core) and the composite (flare) read it only when flareFade > 0.
+            if (flareFade > 0f) {
+                sunVis.bindWrite();
+                GL20C.glUseProgram(sunVisProgram);
+                GL20C.glUniform1i(uSunVis[0], 12);
+                // Cloud transmittance (lib CloudCover, 0.10.7) on unit 13; unit 13 gets the scene colour next.
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE13);
+                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, com.solarbiscuit.atmosphera.lib.world.CloudCover.transmittanceTexture());
+                GL20C.glUniform1i(uSunVis[2], 13);
+                GL20C.glUniform4f(uSunVis[1], sunU, sunV, aspect, SUN_DISC);
+                GlslPrograms.drawFullscreen();
+            }
+            if (bloom <= 0f) {
+                // 0.13.8: flare only: the composite reads no bloom (u_Mix.x = 0), so the chain is not filled.
+                prepared = true;
+                preparedFrame = com.solarbiscuit.atmosphera.lib.client.AtmosClient.frame();
+                return;
+            }
 
             // 2. Bright pass into the half-size level.
             GpuTimers.begin("lumis_lens_bloom");
@@ -321,7 +329,7 @@ public final class LensEffects {
             GL20C.glUniform4f(uComposite[4], sunU, sunV, aspect, flareFade);
             GL20C.glUniform4f(uComposite[5], SunModel.SUN[0], SunModel.SUN[1], SunModel.SUN[2], 0f);
             GL20C.glUniform4f(uComposite[6], vibrance, vignette, LumisConfig.lensVignetteSize.get().floatValue(), 0f);
-            int tint = LumisConfig.lensVignetteColor.rgb();
+            int tint = vignetteRgb();
             GL20C.glUniform4f(uComposite[7], (tint >> 16 & 255) / 255f, (tint >> 8 & 255) / 255f, (tint & 255) / 255f, 0f);
             GlslPrograms.drawFullscreen();
         } finally {
@@ -333,6 +341,19 @@ public final class LensEffects {
             GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
             saved.restore();
         }
+    }
+
+    private static String vignetteText;
+    private static int vignetteTint;
+
+    /** 0.13.8: the vignette colour, parsed again only when the option's text changes (it parsed every frame). */
+    private static int vignetteRgb() {
+        String text = LumisConfig.lensVignetteColor.get();
+        if (vignetteText == null || !vignetteText.equals(text)) {
+            vignetteText = text;
+            vignetteTint = LumisConfig.lensVignetteColor.rgb();
+        }
+        return vignetteTint;
     }
 
     private static int blank;

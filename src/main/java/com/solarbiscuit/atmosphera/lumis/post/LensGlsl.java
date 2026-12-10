@@ -113,7 +113,7 @@ final class LensGlsl {
      * <ol>
      *   <li>bloom, screen-blended so it never clips;</li>
      *   <li>the lens flare: ghosts along the line from the sun through the screen centre, a faint chromatic halo and a
-     *       six-spoke starburst at the sun, all scaled by the sun's visibility;</li>
+     *       small glow at the sun (0.14.1: no six-spoke starburst), all scaled by the sun's visibility;</li>
      *   <li>vibrance (as NVIDIA's digital vibrance): dull colours gain saturation more than vivid ones, luminance
      *       kept; negative values desaturate evenly;</li>
      *   <li>vignette, last.</li>
@@ -154,10 +154,9 @@ final class LensGlsl {
                 acc += 0.025 * vec3(1.0 - smoothstep(0.0, 0.012, abs(ds - ring.r)),
                                     1.0 - smoothstep(0.0, 0.012, abs(ds - ring.g)),
                                     1.0 - smoothstep(0.0, 0.012, abs(ds - ring.b)));
-                // Starburst: six spokes (a six-blade aperture) and a small glow.
-                float ang = atan(fromSun.y, fromSun.x);
-                float spokes = pow(abs(cos(ang * 3.0 + 0.4)), 60.0) + 0.5 * pow(abs(cos(ang * 3.0 + 1.45)), 90.0);
-                acc += vec3(spokes * exp(-ds * 9.0) * 0.35 + exp(-ds * 28.0) * 0.25);
+                // 0.14.1 (LR-1): only a small glow at the sun. The six spokes (a six-blade aperture) read as a
+                // sunburst artifact over the sky's sun.
+                acc += vec3(exp(-ds * 28.0) * 0.25);
                 // 0.8.3: three times the 0.8.0 strength (at 50% the flare changed the picture by 2/255).
                 return acc * u_SunCol.rgb * 3.0;
             }

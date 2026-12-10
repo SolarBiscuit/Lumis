@@ -68,9 +68,10 @@ final class SunGlsl {
                 float lumisF = clamp(level / 15.0, 0.0, 1.0);
                 return lumisF / (4.0 - 3.0 * lumisF);
             }
-            // Distant sun shadows (0.10.0): bound by Lumis on unit 13 before each LOD draw (NeoVoxy API 4 leaves 8-13
-            // to extensions).
-            layout(binding = 13) uniform sampler2D lumis_FarShadowLod;
+            // Distant sun shadows (0.10.0): bound by Lumis before each LOD draw on its claimed LOD unit (0.13.11; 13
+            // when free).
+            layout(binding = """ + com.solarbiscuit.atmosphera.lumis.util.LodTextureUnits.FAR_SHADOW + """
+            ) uniform sampler2D lumis_FarShadowLod;
             """ + com.solarbiscuit.atmosphera.lumis.shadow.ShadowGlsl.VIS_FAR + """
             #endif
             #endif

@@ -6,6 +6,7 @@ import com.solarbiscuit.atmosphera.lib.feature.AtmosFeature;
 import com.solarbiscuit.atmosphera.lib.feature.Capability;
 import com.solarbiscuit.atmosphera.lib.gpu.FrameUniforms;
 import com.solarbiscuit.atmosphera.lib.gpu.TerrainSamplers;
+import com.solarbiscuit.atmosphera.lumis.util.LodTextureUnits;
 import com.solarbiscuit.atmosphera.lib.shader.ShaderHook;
 import com.solarbiscuit.atmosphera.lib.shader.ShaderSnippets;
 import com.solarbiscuit.atmosphera.lumis.Lumis;
@@ -66,8 +67,13 @@ public final class ColoredLight {
      * 0.13.2: block-light changes reported off the render thread (a light-engine replacement running its own workers),
      * handed to the render thread instead of writing the colour volume's dirty set from another thread.
      */
-    private static final java.util.concurrent.ConcurrentLinkedQueue<long[]> OFF_THREAD_LIGHT =
-            new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private static final Object OFF_THREAD_LOCK = new Object();
+    /**
+     * 0.14.0 (TA-14.3): pairs of (section key, 1 = with neighbours), under {@link #OFF_THREAD_LOCK}; swapped with the
+     * spare list when drained, so a light change allocates nothing (it was one long[] each).
+     */
+    private static it.unimi.dsi.fastutil.longs.LongArrayList offThreadLight = new it.unimi.dsi.fastutil.longs.LongArrayList();
+    private static it.unimi.dsi.fastutil.longs.LongArrayList offThreadSpare = new it.unimi.dsi.fastutil.longs.LongArrayList();
     /** 0.13.2: distant emitters that got their colour late (see {@link EmitterColors#drainDeferred}). */
     private static boolean farRecolourDue;
     private static long farRecolourQuietAt;
@@ -131,6 +137,13 @@ public final class ColoredLight {
             out[2] = running && FarHue.allocated() ? 1f : 0f;
             out[3] = LumisConfig.colorDarkOn.get() ? LumisConfig.colorDark.get().floatValue() : 0f;
         });
+        // 0.14.0 (R-4): the colour fades where a light runs out (x: strength, y: level from which the colour is full).
+        FrameUniforms.vec4("lumis_HueEdge", "x: edge fade strength (0 = off), y: light level with full colour", out -> {
+            out[0] = cfgEdge;
+            out[1] = EDGE_FULL_LEVEL;
+            out[2] = 0f;
+            out[3] = 0f;
+        });
         FarHue.register();
         com.solarbiscuit.atmosphera.lib.compat.voxy.VoxyBridge.addBeforeLodDraw(ColoredLight::bindForLods);
 
@@ -174,6 +187,11 @@ public final class ColoredLight {
         cfgSaturation = LumisConfig.colorSaturation.get().floatValue();
         cfgDark = LumisConfig.colorDarkOn.get() ? LumisConfig.colorDark.get().floatValue() : 0f;
         cfgParticles = LumisConfig.colorParticles.get();
+        cfgEdge = LumisConfig.colorEdgeFade.get().floatValue();
+        // 0.14.0 (TA-14.1): the emitter scale option is checked here, once a frame, not on every emitter lookup.
+        EmitterScale.refresh();
+        // 0.13.8: the sky's darkening (time, rain, thunder) once per frame; it was computed per tinted vertex group.
+        skyDarken = level != null ? level.getSkyDarken(1f) : 1f;
         ParticleTint.newFrame(++frames);
         boolean recolour = recolourPending;
         if (recolour) {
@@ -192,6 +210,8 @@ public final class ColoredLight {
                 FarHue.clear();
             }
             if (!want) {
+                // 0.14.0 (TA-11.4): take back jobs still on the workers; frees the pools after leaving a level.
+                HueVolume.idle();
                 return;
             }
         }
@@ -249,17 +269,24 @@ public final class ColoredLight {
                     Mth.floor(mc.gameRenderer.getMainCamera().getPosition().z));
         }
         EmitterIndex.drain(level, CHANGED);
-        long[] light;
-        while ((light = OFF_THREAD_LIGHT.poll()) != null) {
-            int sx = SectionPos.x(light[0]);
-            int sy = SectionPos.y(light[0]);
-            int sz = SectionPos.z(light[0]);
-            if (light[1] != 0) {
+        it.unimi.dsi.fastutil.longs.LongArrayList light;
+        synchronized (OFF_THREAD_LOCK) {
+            light = offThreadLight;
+            offThreadLight = offThreadSpare;
+            offThreadSpare = light;
+        }
+        for (int i = 0; i + 1 < light.size(); i += 2) {
+            long key = light.getLong(i);
+            int sx = SectionPos.x(key);
+            int sy = SectionPos.y(key);
+            int sz = SectionPos.z(key);
+            if (light.getLong(i + 1) != 0) {
                 HueVolume.markAround(sx, sy, sz);
             } else {
                 HueVolume.markDirty(sx, sy, sz);
             }
         }
+        light.clear();
         // 0.13.2: states NeoVoxy's threads met before their colour was known were drawn neutral in the LODs; once
         // they are classified here and the stream has been quiet for 2 s, the LODs are rebuilt once to report again.
         long nowNs = System.nanoTime();
@@ -299,21 +326,33 @@ public final class ColoredLight {
     }
 
     /**
-     * NeoVoxy's LOD shaders read the near volume from unit 15 and the far one from unit 14 (3D targets; Xenon's
-     * programs use unit 14's 2D target for the horizon map). Every frame and right before each LOD draw.
+     * NeoVoxy's LOD shaders read the near and the far volume from Lumis's claimed LOD units (0.13.11; 15 and 14 when
+     * free; 3D targets, while Xenon's programs use unit 14's 2D target for the horizon map). Every frame and right before
+     * each LOD draw.
      */
     private static void bindForLods() {
         if (!running || Lumis.stopping) {
             return;
         }
         // Direct state access where available: the active unit is not read (0.6.8).
-        com.solarbiscuit.atmosphera.lib.gpu.AtmosGl.bindTextureUnit(15, GL12C.GL_TEXTURE_3D, HueVolume.texture());
-        com.solarbiscuit.atmosphera.lib.gpu.AtmosGl.bindTextureUnit(14, GL12C.GL_TEXTURE_3D, FarHue.texture());
+        com.solarbiscuit.atmosphera.lib.gpu.AtmosGl.bindTextureUnit(LodTextureUnits.HUE, GL12C.GL_TEXTURE_3D,
+                HueVolume.texture());
+        com.solarbiscuit.atmosphera.lib.gpu.AtmosGl.bindTextureUnit(LodTextureUnits.HUE_FAR, GL12C.GL_TEXTURE_3D,
+                FarHue.texture());
     }
 
-    /** What the LOD binding leaves on unit 14's 3D target (the far volume), for passes that borrow that target. */
-    public static int lodUnit14Texture() {
-        return running && !Lumis.stopping ? FarHue.texture() : 0;
+    /**
+     * What the LOD binding leaves on {@code unit}'s 3D target (a volume, or 0), for passes that borrow that target and
+     * put it back (0.13.11: by unit, since the units are claimed).
+     */
+    public static int lodTexture3D(int unit) {
+        if (!running || Lumis.stopping) {
+            return 0;
+        }
+        if (unit == LodTextureUnits.HUE) {
+            return HueVolume.texture();
+        }
+        return unit == LodTextureUnits.HUE_FAR ? FarHue.texture() : 0;
     }
 
     private static boolean dumped;
@@ -367,7 +406,12 @@ public final class ColoredLight {
             double dx = x - DynamicHue.X[i];
             double dy = y - DynamicHue.Y[i];
             double dz = z - DynamicHue.Z[i];
-            float pred = DynamicHue.LUMINANCE[i] * (1f - (float) Math.sqrt(dx * dx + dy * dy + dz * dz) / DynamicHue.RADIUS);
+            double d2 = dx * dx + dy * dy + dz * dz;
+            // 0.13.8: out of reach before the square root (pred <= 0 there anyway).
+            if (d2 >= (double) DynamicHue.RADIUS * DynamicHue.RADIUS) {
+                continue;
+            }
+            float pred = DynamicHue.LUMINANCE[i] * (1f - (float) Math.sqrt(d2) / DynamicHue.RADIUS);
             if (pred <= 0f) {
                 continue;
             }
@@ -387,15 +431,15 @@ public final class ColoredLight {
         // Block-lit share of the light here: vanilla's brightness curve for the block and sky levels.
         BlockPos pos = TINT_POS.set(Mth.floor(x), Mth.floor(y), Mth.floor(z));
         float block = Math.max(Math.max(staticLevel, dynamicLevel), runningLevel.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, pos));
-        float sky = runningLevel.getBrightness(net.minecraft.world.level.LightLayer.SKY, pos);
+        int sky = runningLevel.getBrightness(net.minecraft.world.level.LightLayer.SKY, pos);
         float bb = brightness(block);
-        float sb = brightness(sky) * runningLevel.getSkyDarken(1f);
+        float sb = SKY_BRIGHTNESS[Math.max(0, Math.min(15, sky))] * skyDarken;
         float share = bb / Math.max(bb + sb, 1e-4f);
         float k = share * strength * cover;
         if (k < 0.02f) {
             return false;
         }
-        float saturation = cfgSaturation;
+        float saturation = cfgSaturation * edge(Math.max(staticLevel, dynamicLevel));
         float co = acc0 / accW * saturation;
         float cg = acc1 / accW * saturation;
         float tmp = 1f - cg;
@@ -405,7 +449,8 @@ public final class ColoredLight {
         float l = Math.max(0.05f, 0.2126f * TINT[0] + 0.7152f * TINT[1] + 0.0722f * TINT[2]);
         // Dark light (0.8.1) dims what it falls on, by its share of the light here.
         float darkStrength = cfgDark;
-        float dim = 1f - Math.min(1f, darkW / accW) * darkStrength * k;
+        // 0.14.0 (TA-17b): clamped here too (k reaches 1.5 at full strength; the colour clamps hid it before).
+        float dim = Math.max(0f, 1f - Math.min(1f, darkW / accW) * darkStrength * k);
         float r = (1f + (TINT[0] / l - 1f) * k) * dim;
         float g = (1f + (TINT[1] / l - 1f) * k) * dim;
         float b = (1f + (TINT[2] / l - 1f) * k) * dim;
@@ -454,6 +499,16 @@ public final class ColoredLight {
         return f / (4f - 3f * f);
     }
 
+    /** 0.13.8: {@link #brightness} of the whole sky levels 0-15. */
+    private static final float[] SKY_BRIGHTNESS = new float[16];
+    private static float skyDarken = 1f;
+
+    static {
+        for (int i = 0; i < 16; i++) {
+            SKY_BRIGHTNESS[i] = brightness(i);
+        }
+    }
+
     /** From the block-update mixin (render thread). */
     public static void onBlockChanged(BlockPos pos, BlockState oldState, BlockState newState) {
         if (running && runningLevel != null) {
@@ -467,7 +522,10 @@ public final class ColoredLight {
             return;
         }
         if (!com.mojang.blaze3d.systems.RenderSystem.isOnRenderThread()) {
-            OFF_THREAD_LIGHT.add(new long[]{SectionPos.asLong(sx, sy, sz), withNeighbours ? 1L : 0L});
+            synchronized (OFF_THREAD_LOCK) {
+                offThreadLight.add(SectionPos.asLong(sx, sy, sz));
+                offThreadLight.add(withNeighbours ? 1L : 0L);
+            }
             return;
         }
         if (withNeighbours) {
@@ -490,7 +548,7 @@ public final class ColoredLight {
     }
 
     /** Light colours changed (resource packs, 0.9.0): rebuild the colour volumes on the render thread's next frame. */
-    static void recolour() {
+    public static void recolour() {
         recolourPending = true;
     }
 
@@ -505,11 +563,25 @@ public final class ColoredLight {
     private static float cfgSaturation;
     private static float cfgDark;
     static boolean cfgParticles;
+    /** 0.14.0 (R-4): edge fade strength, and the light level from which a light has its full colour. */
+    private static float cfgEdge;
+    static final float EDGE_FULL_LEVEL = 10f;
+
+    /**
+     * 0.14.0 (R-4): how much of a light's colour is left at this light level (1 = all): the colour fades towards the
+     * edge of the light's reach, as in {@code lumis_edge} (HueGlsl, ShaftGlsl). A neutral light (a torch) is unchanged.
+     */
+    static float edge(float level) {
+        float t = Math.max(0f, Math.min(1f, level / EDGE_FULL_LEVEL));
+        return 1f - cfgEdge * (1f - t * t * (3f - 2f * t));
+    }
 
     /** The client left a level (lib 0.10.3 hook): stop and drop everything that belongs to it. Main thread. */
     private static void leaveLevel() {
         pendingEntity = null;
-        OFF_THREAD_LIGHT.clear();
+        synchronized (OFF_THREAD_LOCK) {
+            offThreadLight.clear();
+        }
         farRecolourDue = false;
         farCollectPending = false;
         DynamicHue.clear();
@@ -524,6 +596,9 @@ public final class ColoredLight {
                 HueVolume.release();
                 FarHue.release();
             }
+        }
+        if (!Lumis.stopping) {
+            HueVolume.dropPools();
         }
         runningLevel = null;
     }

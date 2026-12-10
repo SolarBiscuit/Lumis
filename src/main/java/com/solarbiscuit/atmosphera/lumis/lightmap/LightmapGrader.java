@@ -146,6 +146,11 @@ public final class LightmapGrader {
         next = next * 31 + Double.hashCode(LumisConfig.skyTint.get());
         next = next * 31 + Double.hashCode(LumisConfig.caveMin.get());
         next = next * 31 + profile.hashCode();
+        // 0.14.0 (TA-17e): the time-of-day sky tint too, quantized (with a lightmap cache such as BadOptimizations'
+        // the sky tint stopped following dawn and dusk until something else changed).
+        for (float c : com.solarbiscuit.atmosphera.lumis.sun.SunModel.SKY) {
+            next = next * 31 + Math.round(c * 128f);
+        }
         if (next != signature) {
             signature = next;
             ((LumisLightTexture) mc.gameRenderer.lightTexture()).lumis$markDirty();

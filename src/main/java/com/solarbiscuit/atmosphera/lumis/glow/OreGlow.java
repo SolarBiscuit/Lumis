@@ -78,7 +78,13 @@ public final class OreGlow {
                 rebuild("tags");
             }
         });
-        MinecraftForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingIn e) -> rebuild("login"));
+        // 0.14.0 (TA-17d): on a server the tags arrive later (the rebuild above); the login one only counts in
+        // singleplayer, where the client already holds the integrated server's tags.
+        MinecraftForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingIn e) -> {
+            if (net.minecraft.client.Minecraft.getInstance().hasSingleplayerServer()) {
+                rebuild("login");
+            }
+        });
         AtmosState.addListener((state, tier) -> {
             if (LumisConfig.oreGlowBlocks.get() != builtFor) {
                 rebuild("settings");

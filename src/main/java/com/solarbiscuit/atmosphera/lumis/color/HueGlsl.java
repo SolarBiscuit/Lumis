@@ -32,8 +32,14 @@ final class HueGlsl {
     private static final String COMMON = """
             // Adds one dynamic light (lumis_DynN) to the colour sums: acc = (Co*w, Cg*w, w); dark lights (chroma bytes
             // 128, 128: EmitterColors.DARK, 0.8.1) add no colour, only their weight to dark.
-            void lumis_dyn(vec4 s, vec3 rel, inout vec3 acc, inout float cov, inout float dark) {
+            void lumis_dyn(vec4 s, vec3 rel, inout vec3 acc, inout float cov, inout float dark, inout float lvl) {
                 if (s.w < 65536.0) {
+                    return;
+                }
+                // 0.13.8: out of reach (7.75 blocks) before the unpack; pred <= 0 there anyway (lum >= 1).
+                vec3 d = rel - s.xyz;
+                float d2 = dot(d, d);
+                if (d2 >= 60.0625) {
                     return;
                 }
                 float lum = floor(s.w / 65536.0);
@@ -43,16 +49,22 @@ final class HueGlsl {
                 bool isDark = co == 128.0 && cg == 128.0;
                 co = isDark ? 0.0 : (co >= 128.0 ? co - 256.0 : co) / 63.0;
                 cg = isDark ? 0.0 : (cg >= 128.0 ? cg - 256.0 : cg) / 63.0;
-                float pred = lum * (1.0 - length(rel - s.xyz) / 7.75);
+                float pred = lum * (1.0 - sqrt(d2) / 7.75);
                 if (pred <= 0.0) {
                     return;
                 }
                 float w = pred;
                 acc += vec3(co * w, cg * w, w);
                 cov = max(cov, clamp(pred, 0.0, 1.0));
+                lvl = max(lvl, pred);
                 if (isDark) {
                     dark += w;
                 }
+            }
+            // 0.14.0 (R-4): the share of a light's colour left at a light level: it fades towards the edge of its reach
+            // (lumis_HueEdge.x: strength, 0 = off; .y: the level from which the colour is full). ColoredLight.edge on the CPU.
+            float lumis_edge(float level) {
+                return 1.0 - lumis_HueEdge.x * (1.0 - smoothstep(0.0, lumis_HueEdge.y, level));
             }
             // Light colour at a camera-relative cell position: rgb tint (luminance 1, lower where dark light reaches)
             // and how much of it applies.
@@ -60,6 +72,7 @@ final class HueGlsl {
                 vec3 acc = vec3(0.0);
                 float cov = 0.0;
                 float dark = 0.0;
+                float lvl = 0.0;
                 vec2 half_ = 0.5 / lumis_HueMix.xy;
                 float fade = (1.0 - smoothstep(half_.x - 26.0, half_.x - 12.0, max(abs(rel.x), abs(rel.z))))
                         * (1.0 - smoothstep(half_.y - 26.0, half_.y - 12.0, abs(rel.y)));
@@ -71,6 +84,7 @@ final class HueGlsl {
                         float w = c * 15.0 * h.a / h.b;
                         acc += vec3((h.rg / h.b - 0.5) * 4.0 * w, w);
                         cov = c;
+                        lvl = 15.0 * h.a / h.b;
                     #ifdef LUMIS_HUE_DIM
                         if (lumis_HueFar.w > 0.0) {
                             dark += w * clamp(textureLod(lumis_HueDim, lumisAt, 0.0).r / h.b, 0.0, 1.0);
@@ -78,14 +92,14 @@ final class HueGlsl {
                     #endif
                     }
                 }
-                lumis_dyn(lumis_Dyn0, rel, acc, cov, dark);
-                lumis_dyn(lumis_Dyn1, rel, acc, cov, dark);
-                lumis_dyn(lumis_Dyn2, rel, acc, cov, dark);
-                lumis_dyn(lumis_Dyn3, rel, acc, cov, dark);
+                lumis_dyn(lumis_Dyn0, rel, acc, cov, dark, lvl);
+                lumis_dyn(lumis_Dyn1, rel, acc, cov, dark, lvl);
+                lumis_dyn(lumis_Dyn2, rel, acc, cov, dark, lvl);
+                lumis_dyn(lumis_Dyn3, rel, acc, cov, dark, lvl);
                 if (acc.z <= 0.0) {
                     return vec4(1.0, 1.0, 1.0, 0.0);
                 }
-                vec2 ch = acc.xy / acc.z * lumis_HueMix.w;
+                vec2 ch = acc.xy / acc.z * (lumis_HueMix.w * lumis_edge(lvl));
                 float tmp = 1.0 - ch.y;
                 vec3 tint = max(vec3(tmp + ch.x, 1.0 + ch.y, tmp - ch.x), 0.0);
                 tint /= max(dot(tint, vec3(0.2126, 0.7152, 0.0722)), 0.05);
@@ -148,13 +162,18 @@ final class HueGlsl {
                 }
             """;
 
-    /** NeoVoxy LODs: the same volume, bound by Lumis to unit 15 (NeoVoxy uses 0-7). */
+    /**
+     * NeoVoxy LODs: the same volumes, bound by Lumis on its claimed LOD units (0.13.11; 15 near and 14 far when free;
+     * NeoVoxy uses 0-7).
+     */
     static final String LOD_DECL = """
             #ifndef LUMIS_HUE_LOD
             #define LUMIS_HUE_LOD
             #ifdef VOXY_EXT_STAGE_FRAGMENT
-            layout(binding = 15) uniform sampler3D lumis_HueLod;
-            layout(binding = 14) uniform sampler3D lumis_HueFarLod;
+            layout(binding = """ + com.solarbiscuit.atmosphera.lumis.util.LodTextureUnits.HUE + """
+            ) uniform sampler3D lumis_HueLod;
+            layout(binding = """ + com.solarbiscuit.atmosphera.lumis.util.LodTextureUnits.HUE_FAR + """
+            ) uniform sampler3D lumis_HueFarLod;
             """ + COMMON + """
             #endif
             #endif

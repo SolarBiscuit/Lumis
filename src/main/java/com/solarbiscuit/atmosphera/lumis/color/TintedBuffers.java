@@ -113,6 +113,10 @@ public final class TintedBuffers implements MultiBufferSource {
         return v <= 0f ? 0 : v >= 255f ? 255 : (int) v;
     }
 
+    private static float unit(float v) {
+        return v <= 0f ? 0f : Math.min(v, 1f);
+    }
+
     static class Tinted implements VertexConsumer {
         VertexConsumer d;
         float r;
@@ -163,8 +167,8 @@ public final class TintedBuffers implements MultiBufferSource {
         @Override
         public void vertex(float x, float y, float z, float red, float green, float blue, float alpha, float u, float v,
                            int overlay, int light, float nx, float ny, float nz) {
-            d.vertex(x, y, z, Math.min(1f, red * r), Math.min(1f, green * g), Math.min(1f, blue * b), alpha, u, v,
-                    overlay, light, nx, ny, nz);
+            // 0.13.8: clamped below too (a negative channel wrapped bright when packed).
+            d.vertex(x, y, z, unit(red * r), unit(green * g), unit(blue * b), alpha, u, v, overlay, light, nx, ny, nz);
         }
 
         @Override

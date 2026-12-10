@@ -4,6 +4,9 @@
   "package": "com.solarbiscuit.atmosphera.lumis.mixin",
   "compatibilityLevel": "JAVA_17",
   "refmap": "lumis.refmap.json",
+  "mixins": [
+    "BlockStateBaseAccessor"
+  ],
   "client": [
     "BlockEntityRenderDispatcherMixin",
     "ClientChunkCacheMixin",

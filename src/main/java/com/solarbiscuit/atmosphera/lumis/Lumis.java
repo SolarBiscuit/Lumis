@@ -27,11 +27,18 @@ public final class Lumis {
     public static volatile boolean stopping;
 
     public Lumis() {
+        // 0.14.0 (R-1): coral light is decided by the server, so this part runs on a dedicated server too.
+        com.solarbiscuit.atmosphera.lumis.coral.CoralLight.init(
+                net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext.get().getModEventBus());
         if (FMLEnvironment.dist == Dist.DEDICATED_SERVER) {
-            LOGGER.info("Lumis is client-only; inactive on this dedicated server.");
+            LOGGER.info("Lumis on a dedicated server: only its coral light runs here; everything else is client-side.");
             return;
         }
+        addGlowroseScale();
         LumisConfig.register();
+        com.solarbiscuit.atmosphera.lumis.coral.CoralLight.setOnChange(com.solarbiscuit.atmosphera.lumis.color.ColoredLight::recolour);
+        MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.client.event.ClientPlayerNetworkEvent.LoggingOut e) ->
+                com.solarbiscuit.atmosphera.lumis.coral.CoralLight.clientLeft());
         // 0.13.5: the level being left and the LOD rebuild stamp (IT-6, IT-7).
         com.solarbiscuit.atmosphera.lumis.util.LodRebuilds.register();
         LightFeatures.register();
@@ -48,9 +55,29 @@ public final class Lumis {
             com.solarbiscuit.atmosphera.lumis.post.LensEffects.reloadShaders();
             com.solarbiscuit.atmosphera.lumis.shadow.FarShadows.reloadShaders();
             com.solarbiscuit.atmosphera.lumis.shadow.HorizonMap.reloadShaders();
+            // 0.14.0 (TA-16): the dimension light profiles are read again too.
+            com.solarbiscuit.atmosphera.lumis.lightmap.DimensionProfiles.reload();
         });
         MinecraftForge.EVENT_BUS.addListener(EventPriority.LOW, Lumis::onRenderTick);
         MinecraftForge.EVENT_BUS.addListener((GameShuttingDownEvent e) -> stopping = true);
+    }
+
+    /**
+     * 0.14.0 (R-3): Silent's Gems glowroses give 25% less light colour, as Botania's flowers. A file written before
+     * (no {@code edge_fade} key) that still has the old default {@code emitter_scale} gets the new entry once; a changed
+     * list is left alone.
+     */
+    private static void addGlowroseScale() {
+        com.solarbiscuit.atmosphera.lib.options.ConfigMigration.Change change =
+                com.solarbiscuit.atmosphera.lib.options.ConfigMigration.rewrite(MOD_ID + "-client.toml", "edge_fade",
+                        "colored_light", java.util.regex.Pattern.compile("(?m)^(\\s*emitter_scale\\s*=\\s*)(\\[[^\\]\\r\\n]*\\])"),
+                        value -> value.replace(" ", "").equals("[\"botania:*=0.75\"]")
+                                ? "[\"botania:*=0.75\", \"silentgems:*_glowrose=0.75\"]" : null,
+                        LOGGER, "light colour scale list");
+        if (change != null) {
+            LOGGER.info("[Lumis] Lumis 0.14.0 added Silent's Gems glowroses to colored_light.emitter_scale ({} -> {}).",
+                    change.before(), change.after());
+        }
     }
 
     /** Once per rendered frame, before the world is drawn: the sun model every later consumer reads. */

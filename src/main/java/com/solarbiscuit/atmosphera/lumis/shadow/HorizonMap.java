@@ -89,7 +89,11 @@ public final class HorizonMap {
             com.solarbiscuit.atmosphera.lib.gpu.GpuResources.deleteProgram(program);
         }
         program = -1;
+        fboFailed = false;
     }
+
+    /** 0.13.8: a horizon framebuffer was incomplete; sun shadows stay off until the next shader reload. */
+    private static boolean fboFailed;
     private static int uSrc;
     private static int uWin;
     private static int uSun;
@@ -147,8 +151,8 @@ public final class HorizonMap {
 
     static void release() {
         if (texA != 0) {
-            GpuResources.deleteFramebuffer(fboA);
-            GpuResources.deleteFramebuffer(fboB);
+            if (fboA != 0) GpuResources.deleteFramebuffer(fboA);
+            if (fboB != 0) GpuResources.deleteFramebuffer(fboB);
             GpuResources.deleteTexture(texA);
             GpuResources.deleteTexture(texB);
             texA = texB = fboA = fboB = 0;
@@ -217,7 +221,7 @@ public final class HorizonMap {
             uSun = GL20C.glGetUniformLocation(program, "u_Sun");
             uStep = GL20C.glGetUniformLocation(program, "u_Step");
         }
-        if (program == 0) {
+        if (program == 0 || fboFailed) {
             return false;
         }
         int n = ColumnField.size();
@@ -230,6 +234,13 @@ public final class HorizonMap {
             fboA = com.solarbiscuit.atmosphera.lib.gpu.Textures.framebuffer("Lumis horizon A", texA);
             fboB = com.solarbiscuit.atmosphera.lib.gpu.Textures.framebuffer("Lumis horizon B", texB);
             size = n;
+            if (fboA == 0 || fboB == 0) {
+                // 0.13.8: Textures.framebuffer returns 0 when incomplete; the passes would draw into the window.
+                Lumis.LOGGER.error("Sun shadows are off: the horizon-map framebuffer is incomplete.");
+                release();
+                fboFailed = true;
+                return false;
+            }
         }
 
         // 0.10.11 (S4): the lib's snapshot, as FarShadows uses, instead of about ten glGet/glIsEnabled calls per build

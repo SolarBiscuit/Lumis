@@ -37,15 +37,23 @@ public abstract class SingleQuadParticleMixin extends Particle {
     @Inject(method = "render", at = @At("HEAD"))
     private void lumis$tintStart(VertexConsumer buffer, Camera camera, float partial, CallbackInfo ci) {
         lumis$active = false;
-        if (ParticleTint.at(this.x, this.y, this.z, this.getLightColor(partial), LUMIS_TINT)) {
+        // 0.13.8: the particle's light (a level lookup) only while particle tint is on.
+        if (ParticleTint.enabled() && ParticleTint.at(this.x, this.y, this.z, this.getLightColor(partial), LUMIS_TINT)) {
             lumis$r = this.rCol;
             lumis$g = this.gCol;
             lumis$b = this.bCol;
-            this.rCol *= LUMIS_TINT[0];
-            this.gCol *= LUMIS_TINT[1];
-            this.bCol *= LUMIS_TINT[2];
+            // 0.13.8: kept in 0..1. The tint is luminance 1, so a channel can pass 1, and the vertex writers pack
+            // (byte) (c * 255): a white particle by red light wrapped to a dark red.
+            this.rCol = lumis$unit(this.rCol * LUMIS_TINT[0]);
+            this.gCol = lumis$unit(this.gCol * LUMIS_TINT[1]);
+            this.bCol = lumis$unit(this.bCol * LUMIS_TINT[2]);
             lumis$active = true;
         }
+    }
+
+    @Unique
+    private static float lumis$unit(float v) {
+        return v <= 0f ? 0f : Math.min(v, 1f);
     }
 
     @Inject(method = "render", at = @At("RETURN"))

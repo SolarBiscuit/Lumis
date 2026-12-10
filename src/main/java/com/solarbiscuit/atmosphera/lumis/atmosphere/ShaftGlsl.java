@@ -174,11 +174,13 @@ final class ShaftGlsl {
                 if (fade <= 0.0) return vec3(0.0);
                 vec4 h = textureLod(u_Hue, (q + atmos_CameraPos.xyz) * lumis_HueMix.xyx, 0.0);
                 if (h.b <= 0.02) return vec3(0.0);
-                vec2 ch = (h.rg / h.b - 0.5) * 4.0 * lumis_HueMix.w;
+                float level = h.a / h.b;
+                // 0.14.0 (R-4): the colour fades towards the edge of a light's reach, as on terrain (HueGlsl lumis_edge).
+                float edge = 1.0 - lumis_HueEdge.x * (1.0 - smoothstep(0.0, lumis_HueEdge.y, level * 15.0));
+                vec2 ch = (h.rg / h.b - 0.5) * 4.0 * (lumis_HueMix.w * edge);
                 float tmp = 1.0 - ch.y;
                 vec3 tint = max(vec3(tmp + ch.x, 1.0 + ch.y, tmp - ch.x), 0.0);
                 tint /= max(dot(tint, vec3(0.2126, 0.7152, 0.0722)), 0.05);
-                float level = h.a / h.b;
                 // Dark light (0.8.1) does not glow: its share of the light dims the glow.
                 tint *= 1.0 - clamp(textureLod(u_HueDim, (q + atmos_CameraPos.xyz) * lumis_HueMix.xyx, 0.0).r / h.b, 0.0, 1.0)
                         * lumis_HueFar.w;
@@ -196,6 +198,14 @@ final class ShaftGlsl {
                 vec3 dir = rel / max(dist, 1e-4);
                 // Sky pixels march to the limit, so beams show against the sky.
                 float len = depth >= 1.0 ? u_Medium.w : min(dist, u_Medium.w);
+                if (depth >= 1.0) {
+                    // 0.13.11: but not through Distant Horizons terrain (not in the scene depth): b is its view depth,
+                    // turned into a distance along this ray (rel is on the far plane here).
+                    float lumisLodView = texelFetch(u_LowDepthM, ivec2(gl_FragCoord.xy), 0).b;
+                    if (lumisLodView > 0.0) {
+                        len = min(len, lumisLodView * dist / (atmos_Proj.y / (1.0 + atmos_Proj.x)));
+                    }
+                }
                 if (u_Info.z == 1) {
                     // Debug: march length (red), window depth (green), sky (blue).
                     o_Out = vec4(len / u_Medium.w, depth, depth >= 1.0 ? 1.0 : 0.0, 1.0);
@@ -308,6 +318,12 @@ final class ShaftGlsl {
      * reprojected for camera motion (Minecraft has no motion vectors; moving entities are clamped). History is
      * clamped to the 3x3 neighbourhood of the current frame, light and transmittance alike (audit R12), so it never
      * holds a beam where there is none now; alpha 0.25. History is ignored after a cut (lib: not continuous).
+     * <p>
+     * 0.14.1 (LR-2): the box only takes neighbours at about the same view depth (the same side of a silhouette, as
+     * Atmosphera's cloud resolve), as their mean +- 1.25 sigma inside their min/max, widened by a quarter. With all nine
+     * neighbours in it, a block's edge texels took the sky's history (its haze, and the dimming the transmittance gives)
+     * while the camera moved, so blocks looked outlined: more contrast moving than still. Texels on a silhouette keep
+     * less history (alpha 0.5), and so does fast motion (0.25 up to 0.4 at 4 low-resolution texels a frame).
      */
     static final String RESOLVE = """
             uniform sampler2D u_Cur;
@@ -315,7 +331,7 @@ final class ShaftGlsl {
             uniform sampler2D u_Depth;
             uniform mat4 u_InvViewProj;
             uniform ivec4 u_Info;   // x: divisor, y: 1 = history valid
-            uniform sampler2D u_LowDepthR; // 0.13.1 (L4): the low-resolution depth (g: window depth)
+            uniform sampler2D u_LowDepthR; // 0.13.1 (L4): the low-resolution depth (r: view depth, g: window depth)
             out vec4 o_Out;
             """ + COMMON + com.solarbiscuit.atmosphera.lib.gpu.PostPasses.REPROJECT_GLSL + """
             void main() {
@@ -326,15 +342,36 @@ final class ShaftGlsl {
                     o_Out = cur;
                     return;
                 }
+                // 0.14.1 (LR-2): same-side neighbours only (view depth within about 20%; sky is 1e5), variance box.
+                float logD = log(max(texelFetch(u_LowDepthR, px, 0).r, 0.05));
+                bool edge = false;
                 vec4 lo = cur;
                 vec4 hi = cur;
+                vec4 m1 = vec4(0.0);
+                vec4 m2 = vec4(0.0);
+                float n = 0.0;
                 for (int j = -1; j <= 1; j++) {
                     for (int i = -1; i <= 1; i++) {
-                        vec4 s = texelFetch(u_Cur, clamp(px + ivec2(i, j), ivec2(0), lowSize - 1), 0);
+                        ivec2 q = clamp(px + ivec2(i, j), ivec2(0), lowSize - 1);
+                        if (abs(log(max(texelFetch(u_LowDepthR, q, 0).r, 0.05)) - logD) > 0.2) {
+                            edge = true;
+                            continue;
+                        }
+                        vec4 s = texelFetch(u_Cur, q, 0);
                         lo = min(lo, s);
                         hi = max(hi, s);
+                        m1 += s;
+                        m2 += s * s;
+                        n += 1.0;
                     }
                 }
+                vec4 mean = m1 / n;
+                vec4 sigma = sqrt(max(m2 / n - mean * mean, vec4(0.0)));
+                vec4 boxLo = max(lo, mean - 1.25 * sigma);
+                vec4 boxHi = min(hi, mean + 1.25 * sigma);
+                vec4 spread = (boxHi - boxLo) * 0.125;
+                boxLo -= spread;
+                boxHi += spread;
                 ivec2 size = textureSize(u_Depth, 0);
                 ivec2 fpx = min(px * u_Info.x + u_Info.x / 2, size - 1);
                 // 0.13.1 (L4): from the low-resolution depth (the resolve 0.002 ms faster).
@@ -346,8 +383,15 @@ final class ShaftGlsl {
                     o_Out = cur;
                     return;
                 }
-                vec4 hist = clamp(textureLod(u_Hist, uv, 0.0), lo, hi);
-                o_Out = mix(hist, cur, 0.25);
+                // 0.14.3: uv is a full-screen position; the history texture is ceil(size / div) wide, so a texel's
+                // centre sits at uv * size / div in texels. Sampling it at uv * lowSize read history up to 0.75 texel off
+                // whenever the window size was not a multiple of the divisor (a constant smear, larger while moving).
+                vec2 histTexel = uv * vec2(size) / float(u_Info.x);
+                vec4 hist = clamp(textureLod(u_Hist, histTexel / vec2(lowSize), 0.0), boxLo, boxHi);
+                // Motion this frame in low-resolution texels (moving and turning alike).
+                float moved = length(histTexel - (vec2(px) + 0.5));
+                float alpha = edge ? 0.5 : mix(0.25, 0.4, clamp(moved * 0.25, 0.0, 1.0));
+                o_Out = mix(hist, cur, alpha);
             }
             """;
 
@@ -446,13 +490,16 @@ final class ShaftGlsl {
      * Sun-ray blur (passes 2-3): 12 bilinear taps of the previous pass on the way to the sun, covering 1/12, then all
      * of the way. Nested, the two passes average 12 x 12 = 144 points between the pixel and the sun from 24 taps of a
      * small R16F texture: smooth rays without the grain of jittered samples. The last pass turns the average into
-     * light (soft cap, falloff around the sun).
+     * light (soft cap, falloff around the sun). 0.14.1 (LR-1): in the air the first pass's taps start at a per-pixel
+     * offset (interleaved gradient noise), so neighbouring pixels do not share one evenly spaced comb of points (it drew
+     * the rays as hard spokes), and the last pass weighs its taps by a decay from the pixel out to the sun.
      */
     static final String RAY_BLUR = """
             layout(binding = 13) uniform sampler2D u_Src;
             uniform ivec4 u_Info;   // x: 1 = last pass (write light), y: taps, z: debug view (0 off)
             uniform vec4 u_SunPos;  // xy: sun position (0..1 screen), z: width / height, w: reach (fraction of the height)
-            uniform vec4 u_Step;    // x: share of the way to the sun this pass covers, y: exposure
+            uniform vec4 u_Step;    // x: share of the way to the sun this pass covers, y: exposure, z: 1 = jitter the
+                                    // taps (0.14.1), w: weight of each tap relative to the one before (1 = even)
             uniform vec4 u_Light;   // rgb: light colour with every strength applied
             uniform vec4 u_Tint;    // rgb: water absorption per block without Torrente, w: blocks of water the rays
                                     // cross (0 above water)
@@ -463,11 +510,16 @@ final class ShaftGlsl {
                 vec2 toSun = u_SunPos.xy - uv;
                 int taps = u_Info.y;
                 vec2 stepUv = toSun * (u_Step.x / float(taps));
+                float jit = u_Step.z > 0.0 ? atmos_ign(gl_FragCoord.xy) : 0.0;
                 float acc = 0.0;
+                float wSum = 0.0;
+                float w = 1.0;
                 for (int i = 0; i < taps; i++) {
-                    acc += texture(u_Src, uv + stepUv * float(i)).r;
+                    acc += w * texture(u_Src, uv + stepUv * (float(i) + jit)).r;
+                    wSum += w;
+                    w *= u_Step.w;
                 }
-                acc /= float(taps);
+                acc /= wSum;
                 if (u_Info.x == 0) {
                     o_Out = vec4(acc, 0.0, 0.0, 1.0);
                     return;
@@ -503,8 +555,12 @@ final class ShaftGlsl {
                 ivec2 size = textureSize(u_Depth, 0);
                 ivec2 px = min(ivec2(gl_FragCoord.xy) * u_Info.x + u_Info.x / 2, size - 1);
                 float d = texelFetch(u_Depth, px, 0).r;
+                // 0.13.11: b is the view depth of LOD terrain that is not in the scene depth (Distant Horizons; lib
+                // LodHost), 0 where there is none. Only the march reads it, so r and g stay as they were.
+                float lumisLod = d >= 1.0 ? atmos_lodDistance((vec2(px) + 0.5) / vec2(size)) : 1e9;
                 // 0.13.1: g keeps the window depth (L4: the march and the resolve read it here).
-                o_Out = vec4(d >= 1.0 ? 1e5 : atmos_Proj.y / ((d * 2.0 - 1.0) + atmos_Proj.x), d, 0.0, 1.0);
+                o_Out = vec4(d >= 1.0 ? 1e5 : atmos_Proj.y / ((d * 2.0 - 1.0) + atmos_Proj.x), d,
+                        lumisLod < 1e8 ? lumisLod : 0.0, 1.0);
             }
             """;
 
@@ -521,7 +577,8 @@ final class ShaftGlsl {
             uniform sampler2D u_Depth;
             uniform sampler2D u_Scene;  // the colour this pass writes: each pixel reads only itself (texture barrier)
             uniform sampler2D u_LowDepth; // 0.8.15: view depth of the texels the march used (q * div + div / 2)
-            uniform vec4 u_Tone;        // x: share of a pixel's headroom the light may fill at most
+            uniform vec4 u_Tone;        // x: share of a pixel's headroom the light may fill at most, y: march limit
+                                        // (blocks; 0 for screen rays)
             uniform ivec4 u_Info;   // x: divisor
             uniform vec4 u_Mix;     // x: how much the transmittance darkens the scene (mist), y: 1 = debug (replace the scene),
                                     // z: ambient strength (mist lit by the sky: fog colour x eye sky light)
@@ -562,12 +619,29 @@ final class ShaftGlsl {
                 vec4 ld = textureGather(u_LowDepth, (vec2(base) + 1.0) / vec2(lowSize), 0).wzxy;
                 float nearD = min(min(ld.x, ld.y), min(ld.z, ld.w));
                 float farD = max(max(ld.x, ld.y), max(ld.z, ld.w));
-                if (farD - nearD >= 0.05 * nearD + 0.5) {
+                // 0.14.3: also wherever a tap is sky. Four sky taps around a thin block edge (a leaf, a fence, the rim of
+                // a log) agree with each other, so the fast path gave that edge the sky's mist, lit to the march limit:
+                // single bright pixels along outlines near the sun, crawling as the edge crossed texels in motion.
+                float scale = 1.0;
+                if (farD - nearD >= 0.05 * nearD + 0.5 || farD >= 5e4) {
                     float d = lumis_viewDepth(px);
                     float tolerance = 0.05 * d + 0.5;
-                    wts *= exp(-abs(ld - d) / tolerance) + 1e-3;
+                    vec4 match = exp(-abs(ld - d) / tolerance);
+                    if (max(max(match.x, match.y), max(match.z, match.w)) > 0.05) {
+                        wts *= match;
+                    } else {
+                        // 0.14.3: no tap at this pixel's depth (the old 1e-3 floor blended all four, sky included). The
+                        // tap nearest in depth, its light shortened to this pixel's ray when that tap marched further
+                        // (thin mist: light grows with the length, transmittance falls exponentially).
+                        vec4 err = abs(ld - d);
+                        float best = min(min(err.x, err.y), min(err.z, err.w));
+                        wts = vec4(equal(err, vec4(best)));
+                        float tapLen = min(dot(wts, ld) / dot(wts, vec4(1.0)), u_Tone.y > 0.0 ? u_Tone.y : 1e9);
+                        scale = u_Tone.y > 0.0 && d < tapLen ? max(d, 0.0) / tapLen : 1.0;
+                    }
                 }
                 vec4 v = (s00 * wts.x + s10 * wts.y + s01 * wts.z + s11 * wts.w) / max(dot(wts, vec4(1.0)), 1e-6);
+                v = vec4(v.rgb * scale, pow(max(v.a, 0.0), scale));
                 float t = mix(1.0, v.a, u_Mix.x);
                 // The mist scatters sky light too, not only sunlight: what it takes from the scene comes back as the
                 // fog colour (Atmospherics' colour, dark at night), so thick low mist turns hazy, not grey.
