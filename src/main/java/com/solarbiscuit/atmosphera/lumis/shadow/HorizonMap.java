@@ -1,5 +1,6 @@
 package com.solarbiscuit.atmosphera.lumis.shadow;
 
+import com.solarbiscuit.atmosphera.lib.gpu.GlCalls;
 import com.solarbiscuit.atmosphera.lib.gpu.GlslPrograms;
 import com.solarbiscuit.atmosphera.lib.world.ColumnField;
 import com.solarbiscuit.atmosphera.lib.gpu.GpuResources;
@@ -250,13 +251,13 @@ public final class HorizonMap {
         // 0.13.4: restored in a finally, as FarShadows does (a throw left the state and an open snapshot behind).
         try {
         GpuTimers.begin("lumis_shadow_build");
-        GL20C.glUseProgram(program);
+        GlCalls.useProgram(program);
         GL20C.glUniform1i(uSrc, 14);
         GL20C.glUniform4i(uWin, cx & (n - 1), cz & (n - 1), n, n / 2);
         GL20C.glUniform4f(uSun, dx, dz, tanElevation, ColumnField.minY());
         GL11C.glViewport(0, 0, n, n);
         GL13C.glActiveTexture(GL13C.GL_TEXTURE15);
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
+        GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, 0);
         GL13C.glActiveTexture(GL13C.GL_TEXTURE14);
 
         // S_0 from the heightfield into A, then A->B, B->A, ...: as many doublings as this sun needs (S2).
@@ -268,7 +269,7 @@ public final class HorizonMap {
         }
         endsInB = (passes & 1) == 1;
         lastPasses = passes;
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
+        GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, 0);
         GpuTimers.end("lumis_shadow_build");
         } finally {
             saved.restore();
@@ -283,8 +284,8 @@ public final class HorizonMap {
     }
 
     private static void pass(int fbo, int source, int step) {
-        GL30C.glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, fbo);
-        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, source);
+        GlCalls.bindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, fbo);
+        GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, source);
         GL20C.glUniform1i(uStep, step);
         GlslPrograms.drawFullscreen();
     }

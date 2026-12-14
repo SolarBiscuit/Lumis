@@ -183,8 +183,9 @@ public final class SunShadows {
         double y = Mth.lerp(partial, entity.yo, entity.getY());
         double z = Mth.lerp(partial, entity.zo, entity.getZ());
         // Entities near the player take the cloud cover of the camera's sun ray.
-        float vis = visibility(x, y + entity.getBbHeight() * 0.6, z)
-                * (1f - com.solarbiscuit.atmosphera.lib.world.CloudCover.sunCover());
+        // 0.14.4: under a closed overcast nothing of the sun reaches the entity, so no march.
+        float open = 1f - com.solarbiscuit.atmosphera.lib.world.CloudCover.sunCover();
+        float vis = open <= 0.001f ? 0f : visibility(x, y + entity.getBbHeight() * 0.6, z) * open;
         if (vis >= 0.999f) {
             return packed;
         }

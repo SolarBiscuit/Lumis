@@ -32,6 +32,8 @@ public final class LumisConfig {
     public static AtmosOption<Double> leafDapple;
     /** 0.12.0: the near-field occupancy volume (sun through windows and roof holes). */
     public static AtmosConfig.FeatureSwitch nearOccupancy;
+    /** 0.15.0 "Glass": sunlight through stained glass takes its colour. */
+    public static AtmosConfig.FeatureSwitch glassTint;
     public static AtmosOption<Boolean> occupancyDebug;
     public static AtmosConfig.FeatureSwitch lightShafts;
     public static AtmosOption<LightShafts.Mode> shaftMode;
@@ -155,6 +157,10 @@ public final class LumisConfig {
                 "Within about 32 blocks, sunlight and light shafts find their way through windows, holes in roofs and "
                         + "under overhangs (a map of the blocks round you; the height map alone shades everything under a "
                         + "roof). 128 KB of video memory.");
+        glassTint = config.featureSwitch("glass_tint", false, "Stained glass colours sunlight",
+                "Within about 48 blocks, sunlight and light shafts that pass through stained glass or panes take their "
+                        + "colour (needs 'Sun through windows'). Experimental: costs some frame time near stained glass. "
+                        + "About 4 MB of video memory once stained glass is near.");
         leafDapple = config.percent("leaf_dapple", 0.45, 0.0, 1.0, ChangeTier.LIVE, "Sunflecks under leaves",
                 "Under a leaf canopy, patches of sunlight drift across the ground in the shade (0% = solid shade).");
 

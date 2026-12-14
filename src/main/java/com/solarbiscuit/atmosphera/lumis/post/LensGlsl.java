@@ -109,7 +109,8 @@ final class LensGlsl {
             """;
 
     /**
-     * Final composite (FINAL stage, after the hand): reads its own pixel of the scene (after a texture barrier), then
+     * Final composite (FINAL stage, after the hand). With vibrance and vignette off it writes only the light, which
+     * the blend adds to the scene (0.14.4); with either on it reads a copy of its own pixel of the scene. Then
      * <ol>
      *   <li>bloom, screen-blended so it never clips;</li>
      *   <li>the lens flare: ghosts along the line from the sun through the screen centre, a faint chromatic halo and a
@@ -129,6 +130,7 @@ final class LensGlsl {
             uniform vec4 u_SunCol;  // rgb: sun colour (luminance 1)
             uniform vec4 u_Grade;   // x: vibrance (-1..1, 0 neutral), y: vignette strength (0 off), z: vignette size
             uniform vec4 u_Vignette; // rgb: vignette colour (0.8.4; black = the 0.8.0 darkening)
+            uniform vec4 u_Size;    // xy: scene size in pixels, z: 1 = write the light only (hardware blend)
             out vec4 o_Out;
 
             float lumis_disc(float d, float r) {
@@ -163,9 +165,8 @@ final class LensGlsl {
 
             void main() {
                 ivec2 px = ivec2(gl_FragCoord.xy);
-                vec2 size = vec2(textureSize(u_Scene, 0));
-                vec2 uv = (vec2(px) + 0.5) / size;
-                vec3 c = texelFetch(u_Scene, px, 0).rgb;
+                // 0.14.4: the scene's size comes from the CPU; without grading no copy of it is bound.
+                vec2 uv = (vec2(px) + 0.5) / u_Size.xy;
                 vec3 light = vec3(0.0);
                 if (u_Mix.x > 0.0) {
                     light += texture(u_Bloom, uv).rgb * u_Mix.x;
@@ -176,7 +177,14 @@ final class LensGlsl {
                         light += lumis_flare(uv) * (u_Mix.y * u_Sun.w * vis);
                     }
                 }
-                c = 1.0 - (1.0 - c) * (1.0 - clamp(light, 0.0, 1.0));
+                light = clamp(light, 0.0, 1.0);
+                if (u_Size.z > 0.5) {
+                    // Blended with (ONE, ONE_MINUS_SRC_COLOR): light + scene (1 - light), the same screen blend.
+                    o_Out = vec4(light, 1.0);
+                    return;
+                }
+                vec3 c = texelFetch(u_Scene, px, 0).rgb;
+                c = 1.0 - (1.0 - c) * (1.0 - light);
                 if (u_Grade.x != 0.0) {
                     float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
                     float sat = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));

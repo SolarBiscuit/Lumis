@@ -15,7 +15,12 @@ package com.solarbiscuit.atmosphera.lumis.shadow;
 public final class ShadowGlsl {
     public static final String VIS_POINT = """
             // Sun visibility of a camera-relative point: 0 in the sun's shadow, 1 lit. One texel fetch.
-            float lumis_visPoint(vec3 q) {
+            // 0.14.4 also gives: blockerDist, the columns to the blocker whose shadow line decides here; underOwn, a
+            // caster above in the point's own column; nearW, the near window's weight (0 outside it).
+            float lumis_visPointInfo(vec3 q, out float blockerDist, out bool underOwn, out float nearW) {
+                blockerDist = 0.0;
+                underOwn = false;
+                nearW = 0.0;
                 vec2 win = q.xz + lumis_ShadowWin.xy;
                 float edge = 0.5 * lumis_ShadowWin.z - 16.0 - max(abs(win.x), abs(win.y));
                 if (edge <= 0.0) return 1.0;
@@ -31,8 +36,10 @@ public final class ShadowGlsl {
                 float s = h.x + along * lumis_ShadowSun.z
                         - max(dist - 0.5 - along, 0.0) * (lumis_ShadowMix.z - lumis_ShadowSun.z);
                 float vis = clamp((w.y - s) / (0.04 + dist * lumis_ShadowSun.w) + 0.5, 0.0, 1.0);
+                blockerDist = dist;
                 // A caster above in the same column: an overhang, a roof or a canopy.
                 if (own > 0.5 && w.y + 0.25 < lumis_ShadowWin.w + own / 16.0) {
+                    underOwn = true;
                     vis = 0.0;
             #ifdef ATMOS_COLUMN_FIELD
                     // 0.11.0: under leaves (the column's top caster), sunflecks drift through the shade: two warped
@@ -45,13 +52,22 @@ public final class ShadowGlsl {
                     }
             #endif
                 }
-                return mix(1.0, vis, clamp(edge / lumis_ShadowMix.y, 0.0, 1.0) * lumis_ShadowMix.x);
+                nearW = clamp(edge / lumis_ShadowMix.y, 0.0, 1.0) * lumis_ShadowMix.x;
+                return mix(1.0, vis, nearW);
+            }
+
+            float lumis_visPoint(vec3 q) {
+                float blockerDist, nearW;
+                bool underOwn;
+                return lumis_visPointInfo(q, blockerDist, underOwn, nearW);
             }
             """;
 
     /**
      * 0.12.0: the near-field occupancy walk, {@code lumis_occHit}. Needs {@code uniform usampler3D lumis_OccTex} and the
-     * lumis_Occ* frame slots ({@link OccupancyVolume}).
+     * lumis_Occ* frame slots ({@link OccupancyVolume}). With {@code LUMIS_GLASS} defined (0.15.0) also
+     * {@code uniform sampler3D lumis_OccTint} and the lumis_Glass* slots; the walk then leaves the transmittance of the
+     * first stained glass it crosses in {@code lumis_occGlass}.
      */
     public static final String OCC = """
             // Walks the occupancy volume (1 bit per block round the camera) from camera-relative q along dir, up to reach
@@ -60,6 +76,21 @@ public final class ShadowGlsl {
             // 0.13.10 (LT-5A): the window test looks only at the axis that stepped. The walk starts inside and a step
             // moves one axis by one block, so it leaves the window exactly when that axis reaches its exit cell (same
             // cells, same result; the light-shaft march timer dropped 0.002-0.004 ms in the 0.13.9 measurement).
+            #ifdef LUMIS_GLASS
+            vec4 lumis_occGlass = vec4(1.0); // rgb: the walk's first stained glass, a: 1 once one was met
+            // Whether the ray from q can reach the box round the window's stained glass within reach (slab test).
+            bool lumis_glassAhead(vec3 q, vec3 dir, float reach) {
+                if (lumis_GlassMin.w < 0.5) return false;
+                vec3 p = q + lumis_OccCam.xyz;
+                vec3 inv = 1.0 / mix(dir, vec3(1e-6), lessThan(abs(dir), vec3(1e-6)));
+                vec3 a = (lumis_GlassMin.xyz - p) * inv;
+                vec3 b = (lumis_GlassMax.xyz - p) * inv;
+                vec3 lo = min(a, b);
+                vec3 hi = max(a, b);
+                float near = max(max(lo.x, lo.y), max(lo.z, 0.0));
+                return near <= min(min(hi.x, hi.y), hi.z) && near <= reach;
+            }
+            #endif
             bool lumis_occHit(vec3 q, vec3 dir, float reach, out float gone) {
                 vec3 p = q + lumis_OccCam.xyz;
                 ivec3 cell = ivec3(floor(p));
@@ -75,7 +106,10 @@ public final class ShadowGlsl {
                 ivec3 base = ivec3(lumis_OccMod.xyz);
                 ivec3 stop = ivec3(stp.x > 0 ? hi.x : lo.x - 1, stp.y > 0 ? hi.y : lo.y - 1, stp.z > 0 ? hi.z : lo.z - 1);
                 ivec3 lastWord = ivec3(-1);
-                uint word = 0u;
+                uvec2 word = uvec2(0u); // r: solid, g: stained glass (0 while the volume records none)
+            #ifdef LUMIS_GLASS
+                lumis_occGlass = vec4(1.0, 1.0, 1.0, 0.0);
+            #endif
                 gone = 0.0;
                 for (int i = 0; i < 64; i++) {
                     float t;
@@ -93,9 +127,15 @@ public final class ShadowGlsl {
                     ivec3 w = ivec3(m.x >> 2, m.y >> 1, m.z >> 2);
                     if (w != lastWord) {
                         lastWord = w;
-                        word = texelFetch(lumis_OccTex, w, 0).r;
+                        word = texelFetch(lumis_OccTex, w, 0).rg;
                     }
-                    if ((word & (1u << uint((m.x & 3) + ((m.z & 3) << 2) + ((m.y & 1) << 4)))) != 0u) return true;
+                    uint bit = 1u << uint((m.x & 3) + ((m.z & 3) << 2) + ((m.y & 1) << 4));
+                    if ((word.r & bit) != 0u) return true;
+            #ifdef LUMIS_GLASS
+                    if ((word.g & bit) != 0u && lumis_occGlass.a == 0.0) {
+                        lumis_occGlass = vec4(texelFetch(lumis_OccTint, m, 0).rgb, 1.0);
+                    }
+            #endif
                 }
                 return false;
             }
@@ -122,9 +162,21 @@ public final class ShadowGlsl {
             }
 
             float lumis_occRefine(vec3 q, float v0, float reach) {
+            #ifdef LUMIS_GLASS
+                // A lit point walks too, for the glass in front of it; its visibility stays.
+                lumis_occGlass = vec4(1.0, 1.0, 1.0, 0.0);
+                if (lumis_OccCam.w <= 0.0) return v0;
+            #else
                 if (v0 >= 0.999 || lumis_OccCam.w <= 0.0) return v0;
+            #endif
                 float gone;
-                if (lumis_occHit(q, lumis_Sun.xyz, reach, gone) || gone < 0.0) return v0;
+                bool hit = lumis_occHit(q, lumis_Sun.xyz, reach, gone);
+            #ifdef LUMIS_GLASS
+                if (v0 >= 0.999) return v0;
+                // Blocked behind the glass: what is left of the light is the height map's, not the pane's.
+                if (hit) lumis_occGlass = vec4(1.0, 1.0, 1.0, 0.0);
+            #endif
+                if (hit || gone < 0.0) return v0;
                 return max(v0, lumis_visPoint(q + lumis_Sun.xyz * (gone + 0.5)));
             }
             """;
@@ -172,21 +224,29 @@ public final class ShadowGlsl {
             float atmos_sunVisibility(vec3 rel, vec3 n) {
                 if (lumis_ShadowMix.x <= 0.0) return 1.0;
                 vec3 p = rel + n * 0.05;
-                float v = lumis_visPoint(p);
+                float blockerDist, nearW;
+                bool underOwn;
+                float v = lumis_visPointInfo(p, blockerDist, underOwn, nearW);
             #ifdef LUMIS_OCC
                 if (lumis_OccCam.w > 1.5) return lumis_occDebug(rel + n * 0.05, n);
                 // 0.12.0: sun through windows and roof holes, within the occupancy walk's reach (faces towards the sun).
-                if (v < 0.999 && dot(n, lumis_Sun.xyz) > 0.0 && dot(rel, rel) < 2304.0) {
+                // 0.14.4: not where the deciding blocker is beyond that reach (and no roof in the point's own column):
+                // a clear walk would end on the same shadow line.
+                bool walk = v < 0.999 && (underOwn || blockerDist <= lumis_OccMin.w + 1.5);
+            #ifdef LUMIS_GLASS
+                // 0.15.0: and where stained glass can lie between the point and the sun.
+                lumis_sunGlass = vec3(1.0);
+                walk = walk || lumis_glassAhead(p, lumis_Sun.xyz, lumis_OccMin.w);
+            #endif
+                if (walk && dot(n, lumis_Sun.xyz) > 0.0 && dot(rel, rel) < 2304.0) {
                     v = lumis_occRefine(p, v, lumis_OccMin.w);
+            #ifdef LUMIS_GLASS
+                    lumis_sunGlass = lumis_occGlass.rgb;
+            #endif
                 }
             #endif
-                if (lumis_FarShadowSun.w > 0.0) {
-                    vec2 win = p.xz + lumis_ShadowWin.xy;
-                    float edge = 0.5 * lumis_ShadowWin.z - 16.0 - max(abs(win.x), abs(win.y));
-                    float nearW = clamp(edge / lumis_ShadowMix.y, 0.0, 1.0) * lumis_ShadowMix.x;
-                    if (nearW < 1.0) {
-                        v += (lumis_visFar(lumis_FarShadow, p + vec3(0.0, 0.5, 0.0), n) - 1.0) * (1.0 - nearW);
-                    }
+                if (lumis_FarShadowSun.w > 0.0 && nearW < 1.0) {
+                    v += (lumis_visFar(lumis_FarShadow, p + vec3(0.0, 0.5, 0.0), n) - 1.0) * (1.0 - nearW);
                 }
 #ifdef ATMOS_CLOUD_SHADOW
                 v *= atmos_cloudShadow(p);

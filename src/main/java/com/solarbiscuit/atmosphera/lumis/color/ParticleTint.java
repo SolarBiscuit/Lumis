@@ -55,7 +55,10 @@ public final class ParticleTint {
      * {@code ownLight}: the particle's packed light value (its block level 15 means it gives light itself).
      */
     public static boolean at(double x, double y, double z, int ownLight, float[] out) {
-        if (!ColoredLight.cfgParticles || !ColoredLight.running() || (ownLight >> 4 & 0xF) >= 15) {
+        // 0.14.4: a particle with no block light and no dynamic light near the camera has no light colour to take.
+        int blockLight = ownLight >> 4 & 0xF;
+        if (!ColoredLight.cfgParticles || !ColoredLight.running() || blockLight >= 15
+                || blockLight == 0 && DynamicHue.count == 0) {
             return false;
         }
         int cx = Mth.floor(x) >> 1;

@@ -1,7 +1,9 @@
 package com.solarbiscuit.atmosphera.lumis.color;
 
 import com.solarbiscuit.atmosphera.lib.compat.voxy.VoxyBridge;
+import com.solarbiscuit.atmosphera.lib.gpu.GlCalls;
 import com.solarbiscuit.atmosphera.lib.gpu.GpuResources;
+import com.solarbiscuit.atmosphera.lib.gpu.NativeMemory;
 import com.solarbiscuit.atmosphera.lumis.Lumis;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
@@ -170,7 +172,7 @@ final class FarHue {
         // 0.14.0 (TA-13.3): the claimed LOD unit (was 14 always).
         GL13C.glActiveTexture(GL13C.GL_TEXTURE0 + com.solarbiscuit.atmosphera.lumis.util.LodTextureUnits.HUE_FAR);
         int previous = GL11C.glGetInteger(GL12C.GL_TEXTURE_BINDING_3D);
-        GL11C.glBindTexture(GL12C.GL_TEXTURE_3D, texture);
+        GlCalls.bindTexture(GL12C.GL_TEXTURE_3D, texture);
         GL11C.glTexParameteri(GL12C.GL_TEXTURE_3D, GL11C.GL_TEXTURE_MIN_FILTER, GL11C.GL_LINEAR);
         GL11C.glTexParameteri(GL12C.GL_TEXTURE_3D, GL11C.GL_TEXTURE_MAG_FILTER, GL11C.GL_LINEAR);
         GL11C.glTexParameteri(GL12C.GL_TEXTURE_3D, GL11C.GL_TEXTURE_WRAP_S, GL11C.GL_REPEAT);
@@ -178,13 +180,16 @@ final class FarHue {
         GL11C.glTexParameteri(GL12C.GL_TEXTURE_3D, GL12C.GL_TEXTURE_WRAP_R, GL11C.GL_REPEAT);
         // 0.14.0 (TA-13.3): cleared by the driver (GL 4.4+), not from a 2 MB zero buffer.
         HueVolume.beginUnpack();
-        HueVolume.allocateZeroed3D(texture, GL11C.GL_RGBA8, GL11C.GL_RGBA, 4, NXZ, NY);
-        HueVolume.endUnpack();
-        GL11C.glBindTexture(GL12C.GL_TEXTURE_3D, previous);
+        try {
+            HueVolume.allocateZeroed3D(texture, GL11C.GL_RGBA8, GL11C.GL_RGBA, 4, NXZ, NY);
+        } finally {
+            HueVolume.endUnpack();
+        }
+        GlCalls.bindTexture(GL12C.GL_TEXTURE_3D, previous);
         GL13C.glActiveTexture(previousUnit);
         GpuResources.textureBytes(texture, (long) NXZ * NY * NXZ * 4);
         if (upload == null) {
-            upload = MemoryUtil.memAlloc(BRICK_BYTES);
+            upload = NativeMemory.alloc(BRICK_BYTES);
         }
         if (worker == null) {
             worker = Executors.newSingleThreadExecutor(r -> {
@@ -281,6 +286,15 @@ final class FarHue {
             schedule(key, bx, by, bz);
             scheduled++;
         }
+        // 0.15.5: the upload batch is closed whatever happens in it.
+        try {
+            uploadResults();
+        } finally {
+            HueVolume.endUnpack();
+        }
+    }
+
+    private static void uploadResults() {
         int uploaded = 0;
         Result res;
         while (uploaded < UPLOAD_BUDGET && (res = RESULTS.poll()) != null) {
@@ -299,9 +313,6 @@ final class FarHue {
             nonZero[res.slot()] = !zero;
             recycle(res.rgba());
             uploaded++;
-        }
-        if (uploaded > 0) {
-            HueVolume.endUnpack();
         }
     }
 
@@ -473,7 +484,12 @@ final class FarHue {
                             float dx = Math.max(0, Math.max(x * CELL - ex, ex - (x * CELL + CELL)));
                             float dy = Math.max(0, Math.max(y * CELL - ey, ey - (y * CELL + CELL)));
                             float dz = Math.max(0, Math.max(z * CELL - ez, ez - (z * CELL + CELL)));
-                            float pred = level - (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+                            // 0.14.4: out of reach before the square root.
+                            float d2 = dx * dx + dy * dy + dz * dz;
+                            if (d2 >= level * level) {
+                                continue;
+                            }
+                            float pred = level - (float) Math.sqrt(d2);
                             if (pred <= 0f) {
                                 continue;
                             }

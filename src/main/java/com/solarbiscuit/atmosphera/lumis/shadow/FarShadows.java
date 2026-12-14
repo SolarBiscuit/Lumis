@@ -2,6 +2,7 @@ package com.solarbiscuit.atmosphera.lumis.shadow;
 
 import com.solarbiscuit.atmosphera.lib.client.AtmosClient;
 import com.solarbiscuit.atmosphera.lib.compat.voxy.VoxyBridge;
+import com.solarbiscuit.atmosphera.lib.gpu.GlCalls;
 import com.solarbiscuit.atmosphera.lib.gpu.GlslPrograms;
 import com.solarbiscuit.atmosphera.lib.gpu.GpuResources;
 import com.solarbiscuit.atmosphera.lib.gpu.GpuTimers;
@@ -274,7 +275,7 @@ public final class FarShadows {
             GL11C.glDisable(GL11C.GL_DEPTH_TEST);
             GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
             GL11C.glViewport(0, 0, N, N);
-            GL20C.glUseProgram(program);
+            GlCalls.useProgram(program);
             GL20C.glUniform1i(uSrc, 15);
             GL20C.glUniform4i(uWin, centreX & (N - 1), centreZ & (N - 1), N, N / 2 - 2);
             GL20C.glUniform4f(uSun, dirX, dirZ, tan * CELL, 0f);
@@ -285,8 +286,8 @@ public final class FarShadows {
             int target = fboA;
             int written = texA;
             for (int k = 0; k <= PASSES; k++) {
-                GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, target);
-                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, src);
+                GlCalls.bindFramebuffer(GL30C.GL_FRAMEBUFFER, target);
+                GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, src);
                 GL20C.glUniform1i(uStep, k == 0 ? 0 : 1 << (k - 1));
                 GlslPrograms.drawFullscreen();
                 src = written;
@@ -299,7 +300,7 @@ public final class FarShadows {
                     written = texA;
                 }
             }
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
+            GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, 0);
             GpuTimers.end("lumis_far_shadow_build");
             valid = src == texB;
         } finally {

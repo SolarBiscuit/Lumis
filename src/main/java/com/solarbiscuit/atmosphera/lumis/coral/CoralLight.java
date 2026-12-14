@@ -74,7 +74,7 @@ public final class CoralLight {
     private static TagKey<Block> glowingCorals;
 
     private static final String VERSION = "1";
-    /** Made in {@link #init}; null in the offline shader dump (tools/voxy-glsl-check), which has no networking. */
+    /** Made in {@link #init}; null in the offline shader dump (tools/common/voxy-glsl-check), which has no networking. */
     private static SimpleChannel channel;
 
     private static ForgeConfigSpec spec;

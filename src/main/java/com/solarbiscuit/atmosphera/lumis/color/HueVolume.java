@@ -1,6 +1,8 @@
 package com.solarbiscuit.atmosphera.lumis.color;
 
+import com.solarbiscuit.atmosphera.lib.gpu.GlCalls;
 import com.solarbiscuit.atmosphera.lib.gpu.GpuResources;
+import com.solarbiscuit.atmosphera.lib.gpu.NativeMemory;
 import com.solarbiscuit.atmosphera.lumis.Lumis;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
@@ -11,7 +13,6 @@ import net.minecraft.world.level.chunk.DataLayer;
 import org.lwjgl.opengl.GL11C;
 import org.lwjgl.opengl.GL12C;
 import org.lwjgl.opengl.GL13C;
-import org.lwjgl.opengl.GL21C;
 import org.lwjgl.opengl.GL30C;
 import org.lwjgl.system.MemoryUtil;
 
@@ -183,7 +184,7 @@ final class HueVolume {
         int previousUnit = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
         GL13C.glActiveTexture(GL13C.GL_TEXTURE15);
         int previous = GL11C.glGetInteger(GL12C.GL_TEXTURE_BINDING_3D);
-        GL11C.glBindTexture(GL12C.GL_TEXTURE_3D, texture);
+        GlCalls.bindTexture(GL12C.GL_TEXTURE_3D, texture);
         GL11C.glTexParameteri(GL12C.GL_TEXTURE_3D, GL11C.GL_TEXTURE_MIN_FILTER, GL11C.GL_LINEAR);
         GL11C.glTexParameteri(GL12C.GL_TEXTURE_3D, GL11C.GL_TEXTURE_MAG_FILTER, GL11C.GL_LINEAR);
         GL11C.glTexParameteri(GL12C.GL_TEXTURE_3D, GL11C.GL_TEXTURE_WRAP_S, GL11C.GL_REPEAT);
@@ -191,13 +192,16 @@ final class HueVolume {
         GL11C.glTexParameteri(GL12C.GL_TEXTURE_3D, GL12C.GL_TEXTURE_WRAP_R, GL11C.GL_REPEAT);
         // Texture x/y/z = world x/y/z, so the shader samples (x, y, z) / (sizeXZ, sizeY, sizeXZ).
         beginUnpack();
-        allocateZeroed3D(texture, GL11C.GL_RGBA8, GL11C.GL_RGBA, 4);
-        endUnpack();
-        GL11C.glBindTexture(GL12C.GL_TEXTURE_3D, previous);
+        try {
+            allocateZeroed3D(texture, GL11C.GL_RGBA8, GL11C.GL_RGBA, 4);
+        } finally {
+            endUnpack();
+        }
+        GlCalls.bindTexture(GL12C.GL_TEXTURE_3D, previous);
         GL13C.glActiveTexture(previousUnit);
         GpuResources.textureBytes(texture, (long) xz * y * xz * 4);
         if (upload == null) {
-            upload = MemoryUtil.memAlloc(SECTION_BYTES);
+            upload = NativeMemory.alloc(SECTION_BYTES);
         }
         startWorkers();
         centreX = Integer.MIN_VALUE;
@@ -375,6 +379,15 @@ final class HueVolume {
      * every job, its layer copies and its spare buffer to the pools. Render thread.
      */
     private static void drainDone(int budget) {
+        // 0.15.5: the upload batch is closed whatever happens in it (an exception left it open for every mod).
+        try {
+            drainJobs(budget);
+        } finally {
+            endUnpack();
+        }
+    }
+
+    private static void drainJobs(int budget) {
         int uploaded = 0;
         Job job;
         while ((budget == 0 || uploaded < budget) && (job = DONE.poll()) != null) {
@@ -437,9 +450,6 @@ final class HueVolume {
             }
             FREE_JOBS.push(job);
         }
-        if (uploaded > 0) {
-            endUnpack();
-        }
     }
 
     /** Ends this frame's layer sharing; the copies return to the pool once its jobs are done. */
@@ -476,6 +486,7 @@ final class HueVolume {
         com.solarbiscuit.atmosphera.lib.gpu.Uploads.begin(4);
     }
 
+    /** Closes the batch; nothing when none is open. */
     static void endUnpack() {
         com.solarbiscuit.atmosphera.lib.gpu.Uploads.end();
     }
@@ -865,17 +876,20 @@ final class HueVolume {
 
     /** As above for any {@code xz × y × xz} volume (0.14.0, TA-13.3: the far volume too); xz a multiple of 16. */
     static void allocateZeroed3D(int tex, int internalFormat, int format, int bytesPerTexel, int xz, int y) {
-        GL12C.glTexImage3D(GL12C.GL_TEXTURE_3D, 0, internalFormat, xz, y, xz, 0, format,
+        GlCalls.texImage3D(GL12C.GL_TEXTURE_3D, 0, internalFormat, xz, y, xz, 0, format,
                 GL11C.GL_UNSIGNED_BYTE, (ByteBuffer) null);
         if (com.solarbiscuit.atmosphera.lib.gpu.GlCaps.atLeast(4, 4)) {
             org.lwjgl.opengl.GL44C.glClearTexImage(tex, 0, format, GL11C.GL_UNSIGNED_BYTE, (ByteBuffer) null);
             return;
         }
-        ByteBuffer zeros = MemoryUtil.memCalloc(xz * y * 16 * bytesPerTexel);
-        for (int z = 0; z < xz; z += 16) {
-            GL12C.glTexSubImage3D(GL12C.GL_TEXTURE_3D, 0, 0, 0, z, xz, y, 16, format, GL11C.GL_UNSIGNED_BYTE, zeros);
+        ByteBuffer zeros = NativeMemory.calloc(xz * y * 16 * bytesPerTexel);
+        try {
+            for (int z = 0; z < xz; z += 16) {
+                GlCalls.texSubImage3D(GL12C.GL_TEXTURE_3D, 0, 0, 0, z, xz, y, 16, format, GL11C.GL_UNSIGNED_BYTE, zeros);
+            }
+        } finally {
+            NativeMemory.free(zeros);
         }
-        MemoryUtil.memFree(zeros);
     }
 
     /** The darkness volume (0.8.1): same size and wrapping as the colour volume, one byte per block, zeros. */
@@ -884,7 +898,7 @@ final class HueVolume {
         int previousUnit = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
         GL13C.glActiveTexture(GL13C.GL_TEXTURE15);
         int previous = GL11C.glGetInteger(GL12C.GL_TEXTURE_BINDING_3D);
-        GL11C.glBindTexture(GL12C.GL_TEXTURE_3D, dimTexture);
+        GlCalls.bindTexture(GL12C.GL_TEXTURE_3D, dimTexture);
         GL11C.glTexParameteri(GL12C.GL_TEXTURE_3D, GL11C.GL_TEXTURE_MIN_FILTER, GL11C.GL_LINEAR);
         GL11C.glTexParameteri(GL12C.GL_TEXTURE_3D, GL11C.GL_TEXTURE_MAG_FILTER, GL11C.GL_LINEAR);
         GL11C.glTexParameteri(GL12C.GL_TEXTURE_3D, GL11C.GL_TEXTURE_WRAP_S, GL11C.GL_REPEAT);
@@ -892,11 +906,11 @@ final class HueVolume {
         GL11C.glTexParameteri(GL12C.GL_TEXTURE_3D, GL12C.GL_TEXTURE_WRAP_R, GL11C.GL_REPEAT);
         // The caller (drainDone) has its upload batch open: tight unpacking is already set.
         allocateZeroed3D(dimTexture, GL30C.GL_R8, GL11C.GL_RED, 1);
-        GL11C.glBindTexture(GL12C.GL_TEXTURE_3D, previous);
+        GlCalls.bindTexture(GL12C.GL_TEXTURE_3D, previous);
         GL13C.glActiveTexture(previousUnit);
         GpuResources.textureBytes(dimTexture, (long) sizeXZ * sizeY * sizeXZ);
         if (uploadDim == null) {
-            uploadDim = MemoryUtil.memAlloc(4096);
+            uploadDim = NativeMemory.alloc(4096);
         }
         logOnce("dark light found: darkness volume on (" + (sizeXZ * sizeY * sizeXZ >> 20) + " MB)");
     }
@@ -954,6 +968,39 @@ final class HueVolume {
         float a = 0f;
         float dim = 0f;
         sampledDim = 0f;
+        // 0.14.4: seven samples in eight have all their corners in one section, found once.
+        int lx = x0 & 15;
+        int ly = y0 & 15;
+        int lz = z0 & 15;
+        if (lx < 15 && ly < 15 && lz < 15) {
+            int sx = x0 >> 4;
+            int sy = y0 >> 4;
+            int sz = z0 >> 4;
+            if (!inWindow(sx, sy, sz)) {
+                return false;
+            }
+            int slot = slot(sx, sy, sz);
+            byte[] data = cpu[slot];
+            if (data == null || uploadedOwner[slot] != SectionPos.asLong(sx, sy, sz)) {
+                return false;
+            }
+            byte[] dark = cpuDim[slot];
+            for (int c = 0; c < 8; c++) {
+                float w = ((c & 1) != 0 ? tx : 1f - tx) * ((c & 2) != 0 ? ty : 1f - ty) * ((c & 4) != 0 ? tz : 1f - tz);
+                if (w <= 0f) {
+                    continue;
+                }
+                int t = (((lz + (c >> 2 & 1)) << 4 | (ly + (c >> 1 & 1))) << 4 | (lx + (c & 1))) * 4;
+                r += w * (data[t] & 0xFF);
+                g += w * (data[t + 1] & 0xFF);
+                b += w * (data[t + 2] & 0xFF);
+                a += w * (data[t + 3] & 0xFF);
+                if (dark != null) {
+                    dim += w * (dark[t >> 2] & 0xFF);
+                }
+            }
+            return finishSample(r, g, b, a, dim, out);
+        }
         for (int c = 0; c < 8; c++) {
             int cx = x0 + (c & 1);
             int cy = y0 + (c >> 1 & 1);
@@ -983,6 +1030,11 @@ final class HueVolume {
                 dim += w * (dark[t >> 2] & 0xFF);
             }
         }
+        return finishSample(r, g, b, a, dim, out);
+    }
+
+    /** The weighted sums of {@link #sample} as its result. */
+    private static boolean finishSample(float r, float g, float b, float a, float dim, float[] out) {
         if (b < 0.02f * 255f) {
             return false;
         }

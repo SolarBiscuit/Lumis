@@ -1,7 +1,7 @@
 package com.solarbiscuit.atmosphera.lumis.sun;
 
 /**
- * GLSL of the sun/shade model (see docs/LUMIS-DESIGN.md).
+ * GLSL of the sun/shade model (see docs/Lumis/LUMIS-DESIGN.md).
  * <p>
  * The light of a vertex stays vanilla's lightmap value (night vision, darkness, gamma and lightning included); Lumis
  * only scales its sky-lit share: a cool shade on faces turned away from the light, a warm boost on faces turned to
@@ -18,6 +18,9 @@ final class SunGlsl {
             #define LUMIS_VERT_DECL
             out vec3 lumis_vShade;
             out vec3 lumis_vSun;
+            #ifdef LUMIS_GLASS
+            out float lumis_vGlassSky; // the sky-lit share: stained glass does not colour block light
+            #endif
             #endif
             """;
 
@@ -29,6 +32,9 @@ final class SunGlsl {
                     float lumisBlock = clamp(atmos_lum(lumisLb) / max(atmos_lum(lumisL), 0.0001), 0.0, 1.0);
                     lumis_vShade = mix(lumis_Ambient.rgb * (1.0 - lumis_Ambient.w), vec3(1.0), lumisBlock);
                     lumis_vSun = mix(lumis_Tint.rgb * (1.0 + lumis_Tint.w), vec3(1.0), lumisBlock);
+            #ifdef LUMIS_GLASS
+                    lumis_vGlassSky = 1.0 - lumisBlock;
+            #endif
                 }
             """;
 
@@ -37,6 +43,9 @@ final class SunGlsl {
             #define LUMIS_FRAG_DECL
             in vec3 lumis_vShade;
             in vec3 lumis_vSun;
+            #ifdef LUMIS_GLASS
+            in float lumis_vGlassSky;
+            #endif
             #endif
             """;
 
@@ -55,7 +64,15 @@ final class SunGlsl {
                         lumisT *= atmos_sunVisibility(v_AtmosRelPos, atmos_FaceNormal);
                     }
             #endif
+            #ifdef LUMIS_GLASS
+                    // 0.15.0: sun through stained glass. What the sun adds over the shade takes the glass's colour, and
+                    // half of the sky-lit shade with it (with the added part alone the colour barely showed).
+                    vec3 lumisGlassLit = lumis_vShade * mix(vec3(1.0), lumis_sunGlass, 0.5 * lumis_vGlassSky)
+                            + (lumis_vSun - lumis_vShade) * lumis_sunGlass;
+                    diffuseColor.rgb *= mix(vec3(1.0), mix(lumis_vShade, lumisGlassLit, lumisT), lumis_Sun.w);
+            #else
                     diffuseColor.rgb *= mix(vec3(1.0), mix(lumis_vShade, lumis_vSun, lumisT), lumis_Sun.w);
+            #endif
                 }
             """;
 
@@ -97,11 +114,14 @@ final class SunGlsl {
                     vec3 lumisShade = mix(lumis_Ambient.rgb * (1.0 - lumis_Ambient.w), vec3(1.0), lumisBlock);
                     vec3 lumisSun = mix(lumis_Tint.rgb * (1.0 + lumis_Tint.w), vec3(1.0), lumisBlock);
                     float lumisT = smoothstep(-0.35, 0.35, dot(f.geoNormal, lumis_Sun.xyz));
-                    // 0.10.0: in the shadow of distant terrain (lifted a block: LOD voxels are coarse).
-                    lumisT *= lumis_visFar(lumis_FarShadowLod, f.relPos + f.geoNormal * 0.5 + vec3(0.0, 1.0, 0.0), f.geoNormal);
+                    // 0.14.4: faces turned from the sun fetch neither the far map nor the clouds.
+                    if (lumisT > 0.001) {
+                        // 0.10.0: in the shadow of distant terrain (lifted a block: LOD voxels are coarse).
+                        lumisT *= lumis_visFar(lumis_FarShadowLod, f.relPos + f.geoNormal * 0.5 + vec3(0.0, 1.0, 0.0), f.geoNormal);
 #ifdef ATMOS_CLOUD_SHADOW
-                    lumisT *= atmos_cloudShadow(f.relPos);
+                        lumisT *= atmos_cloudShadow(f.relPos);
 #endif
+                    }
                     if (lumis_FarShadowSun.w < 0.0) {
                         // 0.10.4 debug view (shadows.lod_shadow_debug): the raw distant visibility, without the facing
                         // weight or any shading: white lit, red in the shadow of distant terrain.

@@ -5,6 +5,7 @@ import static com.solarbiscuit.atmosphera.lib.util.AtmosMath.smoothstep;
 
 import com.solarbiscuit.atmosphera.lib.feature.AtmosFeature;
 import com.solarbiscuit.atmosphera.lib.feature.Capability;
+import com.solarbiscuit.atmosphera.lib.gpu.GlCalls;
 import com.solarbiscuit.atmosphera.lib.gpu.GlStateSnapshot;
 import com.solarbiscuit.atmosphera.lib.gpu.GlslPrograms;
 import com.solarbiscuit.atmosphera.lib.gpu.GpuTimers;
@@ -23,7 +24,6 @@ import org.lwjgl.opengl.GL11C;
 import org.lwjgl.opengl.GL13C;
 import org.lwjgl.opengl.GL20C;
 import org.lwjgl.opengl.GL30C;
-import org.lwjgl.opengl.GL45C;
 
 /**
  * Lumis 0.8.0 lens effects ({@code lumis:lens}): bloom, a lens flare from the sun, vibrance and a vignette.
@@ -43,7 +43,7 @@ public final class LensEffects {
     /* Soft-knee thresholds by day and by night: options bloom_threshold and bloom_night_threshold (0.8.4; the night
        one was 0.62, which only about 2,300 pixels of the night colour scene passed). */
     private static final float KNEE = 0.12f;
-    /** Composite gain on the summed chain (tuned in tools/lumis_color_scene.txt at night, 0.8.3). */
+    /** Composite gain on the summed chain (tuned in tools/Lumis/scenes/lumis_color_scene.txt at night, 0.8.3). */
     private static final float BLOOM_GAIN = 1.5f;
     /** Sun core in the bright pass: radius (fraction of the screen height) and gain. */
     private static final float SUN_CORE = 0.035f;
@@ -99,7 +99,15 @@ public final class LensEffects {
      * bloom chain stayed allocated for the rest of the session once the lens had run.
      */
     public static void update() {
-        if (feature == null || feature.isActive() || sunVis == null && source == null) {
+        if (feature == null || sunVis == null && source == null) {
+            return;
+        }
+        if (feature.isActive()) {
+            // 0.14.4: the scene copy is only for grading.
+            if (source != null && !grading(vibrance(), vignette())) {
+                source.release();
+                source = null;
+            }
             return;
         }
         if (sunVis != null) {
@@ -132,6 +140,11 @@ public final class LensEffects {
 
     private static float vignette() {
         return LumisConfig.lensVignetteOn.get() ? LumisConfig.lensVignette.get().floatValue() : 0f;
+    }
+
+    /** Vibrance or vignette change the scene's own colours, so the composite must read them. */
+    private static boolean grading(float vibrance, float vignette) {
+        return Math.abs(vibrance) >= 0.005f || vignette > 0f;
     }
 
     /** No lens flare (or sun bloom core) under water, in lava, while blind, or with the sun below the horizon. */
@@ -198,17 +211,15 @@ public final class LensEffects {
             GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
             GL11C.glDisable(GL11C.GL_DEPTH_TEST);
             GL13C.glActiveTexture(GL13C.GL_TEXTURE12);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, scene.depthTexture());
+            GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, scene.depthTexture());
             // 1. Sun visibility, while the world depth is still there. 0.13.8: only with the sun on screen; the
             // bright pass (sun core) and the composite (flare) read it only when flareFade > 0.
             if (flareFade > 0f) {
                 sunVis.bindWrite();
-                GL20C.glUseProgram(sunVisProgram);
-                GL20C.glUniform1i(uSunVis[0], 12);
+                GlCalls.useProgram(sunVisProgram);
                 // Cloud transmittance (lib CloudCover, 0.10.7) on unit 13; unit 13 gets the scene colour next.
                 GL13C.glActiveTexture(GL13C.GL_TEXTURE13);
-                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, com.solarbiscuit.atmosphera.lib.world.CloudCover.transmittanceTexture());
-                GL20C.glUniform1i(uSunVis[2], 13);
+                GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, com.solarbiscuit.atmosphera.lib.world.CloudCover.transmittanceTexture());
                 GL20C.glUniform4f(uSunVis[1], sunU, sunV, aspect, SUN_DISC);
                 GlslPrograms.drawFullscreen();
             }
@@ -223,13 +234,10 @@ public final class LensEffects {
             GpuTimers.begin("lumis_lens_bloom");
             CHAIN[0].bindWrite();
             GL13C.glActiveTexture(GL13C.GL_TEXTURE13);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, scene.colorTexture());
+            GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, scene.colorTexture());
             GL13C.glActiveTexture(GL13C.GL_TEXTURE14);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, sunVis.texture());
-            GL20C.glUseProgram(brightProgram);
-            GL20C.glUniform1i(uBright[0], 13);
-            GL20C.glUniform1i(uBright[1], 12);
-            GL20C.glUniform1i(uBright[2], 14);
+            GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, sunVis.texture());
+            GlCalls.useProgram(brightProgram);
             float day = smoothstep(-0.05f, 0.25f, SunModel.sunHeight);
             GL20C.glUniform4f(uBright[3], lerp(LumisConfig.lensBloomNightThreshold.get().floatValue(),
                     LumisConfig.lensBloomThreshold.get().floatValue(), day), KNEE, 1f, 0f);
@@ -240,20 +248,18 @@ public final class LensEffects {
             GlslPrograms.drawFullscreen();
 
             // 3. Down the chain, then back up, adding each smaller level onto the next larger one.
-            GL20C.glUseProgram(downProgram);
-            GL20C.glUniform1i(uDown[0], 13);
+            GlCalls.useProgram(downProgram);
             GL13C.glActiveTexture(GL13C.GL_TEXTURE13);
             for (int i = 1; i < LEVELS; i++) {
-                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, CHAIN[i - 1].texture());
+                GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, CHAIN[i - 1].texture());
                 CHAIN[i].bindWrite();
                 GlslPrograms.drawFullscreen();
             }
-            GL20C.glUseProgram(upProgram);
-            GL20C.glUniform1i(uUp[0], 13);
+            GlCalls.useProgram(upProgram);
             GL11C.glEnable(GL11C.GL_BLEND);
             GL11C.glBlendFunc(GL11C.GL_ONE, GL11C.GL_ONE);
             for (int i = LEVELS - 1; i > 0; i--) {
-                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, CHAIN[i].texture());
+                GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, CHAIN[i].texture());
                 CHAIN[i - 1].bindWrite();
                 GL20C.glUniform4f(uUp[1], 1f / CHAIN[i - 1].width(), 1f / CHAIN[i - 1].height(), 0f, 0f);
                 GlslPrograms.drawFullscreen();
@@ -264,11 +270,11 @@ public final class LensEffects {
             preparedFrame = com.solarbiscuit.atmosphera.lib.client.AtmosClient.frame();
         } finally {
             GL13C.glActiveTexture(GL13C.GL_TEXTURE14);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
+            GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, 0);
             GL13C.glActiveTexture(GL13C.GL_TEXTURE13);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
+            GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, 0);
             GL13C.glActiveTexture(GL13C.GL_TEXTURE12);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
+            GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, 0);
             saved.restore();
         }
     }
@@ -283,45 +289,53 @@ public final class LensEffects {
         float flare = lensReady && flareFade > 0f ? flare() : 0f;
         float vibrance = vibrance();
         float vignette = vignette();
-        if (bloom <= 0f && flare <= 0f && Math.abs(vibrance) < 0.005f && vignette <= 0f) {
+        boolean grading = grading(vibrance, vignette);
+        if (bloom <= 0f && flare <= 0f && !grading) {
             return;
         }
         RenderTargets.Scene scene = RenderTargets.scene();
         if (scene.colorTexture() == 0 || compositeProgram == 0 && !compile()) {
             return;
         }
-        if (source == null) {
+        if (grading && source == null) {
             source = RenderTargets.create("Lumis lens source", 1, GL11C.GL_RGBA8, false);
         }
         GlStateSnapshot saved = GlStateSnapshot.save();
         try {
-            if (!source.ensure(scene)) {
-                return;
+            if (grading) {
+                if (!source.ensure(scene)) {
+                    return;
+                }
+                // 0.11.2: copy the scene colour first (a blit converts the format), then draw into the scene from the
+                // copy.
+                source.bindWrite();
+                GlCalls.bindFramebuffer(GL30C.GL_READ_FRAMEBUFFER, scene.framebuffer());
+                GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
+                GL30C.glBlitFramebuffer(0, 0, scene.width(), scene.height(), 0, 0, source.width(), source.height(),
+                        GL11C.GL_COLOR_BUFFER_BIT, GL11C.GL_NEAREST);
             }
-            // 0.11.2: copy the scene colour first (a blit converts the format), then draw into the scene from the copy.
-            source.bindWrite();
-            GL30C.glBindFramebuffer(GL30C.GL_READ_FRAMEBUFFER, scene.framebuffer());
-            GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
-            GL30C.glBlitFramebuffer(0, 0, scene.width(), scene.height(), 0, 0, source.width(), source.height(),
-                    GL11C.GL_COLOR_BUFFER_BIT, GL11C.GL_NEAREST);
             if (!RenderTargets.bindColorOnly(scene)) {
                 return;
             }
-            GL11C.glDisable(GL11C.GL_BLEND);
+            // 0.14.4: without grading the screen blend is the hardware's (light + scene (1 - light)): no copy, no read
+            // of the scene.
+            if (grading) {
+                GL11C.glDisable(GL11C.GL_BLEND);
+            } else {
+                GL11C.glEnable(GL11C.GL_BLEND);
+                GL11C.glBlendFunc(GL11C.GL_ONE, GL11C.GL_ONE_MINUS_SRC_COLOR);
+            }
             GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
             GL11C.glDisable(GL11C.GL_DEPTH_TEST);
             // 0.11.2: samplers the shader does not read this frame get a 1x1 black texture, never texture 0 (no
             // texture). The AMD driver crash of 2026-11 was the frame block's explicit binding (lib 0.9.3), not this.
             GL13C.glActiveTexture(GL13C.GL_TEXTURE12);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, lensReady ? sunVis.texture() : blank());
+            GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, lensReady ? sunVis.texture() : blank());
             GL13C.glActiveTexture(GL13C.GL_TEXTURE13);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, lensReady ? CHAIN[0].texture() : blank());
+            GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, lensReady ? CHAIN[0].texture() : blank());
             GL13C.glActiveTexture(GL13C.GL_TEXTURE14);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, source.texture());
-            GL20C.glUseProgram(compositeProgram);
-            GL20C.glUniform1i(uComposite[0], 14);
-            GL20C.glUniform1i(uComposite[1], 13);
-            GL20C.glUniform1i(uComposite[2], 12);
+            GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, grading ? source.texture() : blank());
+            GlCalls.useProgram(compositeProgram);
             // The chain sums LEVELS blurred copies; a small source spread over that blur is faint, so no division
             // (0.8.3: with it, 50% bloom changed the picture by 1/255).
             GL20C.glUniform4f(uComposite[3], bloom * BLOOM_GAIN, flare, 0f, 0f);
@@ -331,14 +345,15 @@ public final class LensEffects {
             GL20C.glUniform4f(uComposite[6], vibrance, vignette, LumisConfig.lensVignetteSize.get().floatValue(), 0f);
             int tint = vignetteRgb();
             GL20C.glUniform4f(uComposite[7], (tint >> 16 & 255) / 255f, (tint >> 8 & 255) / 255f, (tint & 255) / 255f, 0f);
+            GL20C.glUniform4f(uComposite[8], scene.width(), scene.height(), grading ? 0f : 1f, 0f);
             GlslPrograms.drawFullscreen();
         } finally {
             GL13C.glActiveTexture(GL13C.GL_TEXTURE14);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
+            GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, 0);
             GL13C.glActiveTexture(GL13C.GL_TEXTURE13);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
+            GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, 0);
             GL13C.glActiveTexture(GL13C.GL_TEXTURE12);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
+            GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, 0);
             saved.restore();
         }
     }
@@ -365,12 +380,18 @@ public final class LensEffects {
             int previousUnit = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
             GL13C.glActiveTexture(GL13C.GL_TEXTURE15);
             int previous = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, blank);
+            GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, blank);
             GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MIN_FILTER, GL11C.GL_NEAREST);
             GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MAG_FILTER, GL11C.GL_NEAREST);
-            GL11C.glTexImage2D(GL11C.GL_TEXTURE_2D, 0, GL11C.GL_RGBA8, 1, 1, 0, GL11C.GL_RGBA, GL11C.GL_UNSIGNED_BYTE,
-                    new int[] {0xFF000000});
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, previous);
+            // 0.15.5: in an upload batch: with vanilla's row length and skips still set, the driver read past the 4 bytes.
+            com.solarbiscuit.atmosphera.lib.gpu.Uploads.begin(4);
+            try {
+                GlCalls.texImage2D(GL11C.GL_TEXTURE_2D, 0, GL11C.GL_RGBA8, 1, 1, 0, GL11C.GL_RGBA, GL11C.GL_UNSIGNED_BYTE,
+                        new int[] {0xFF000000});
+            } finally {
+                com.solarbiscuit.atmosphera.lib.gpu.Uploads.end();
+            }
+            GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, previous);
             GL13C.glActiveTexture(previousUnit);
         }
         return blank;
@@ -394,8 +415,24 @@ public final class LensEffects {
         uDown = com.solarbiscuit.atmosphera.lib.gpu.PostProgram.locate(downProgram, "u_Src");
         uUp = com.solarbiscuit.atmosphera.lib.gpu.PostProgram.locate(upProgram, "u_Src", "u_Dst");
         uComposite = com.solarbiscuit.atmosphera.lib.gpu.PostProgram.locate(compositeProgram, "u_Scene", "u_Bloom", "u_SunVis", "u_Mix", "u_Sun", "u_SunCol", "u_Grade",
-                "u_Vignette");
+                "u_Vignette", "u_Size");
+        // 0.14.4: the texture units never change, so they are set once here (GL 4.1 program uniforms; the feature
+        // needs 4.6).
+        unit(sunVisProgram, uSunVis[0], 12);
+        unit(sunVisProgram, uSunVis[2], 13);
+        unit(brightProgram, uBright[0], 13);
+        unit(brightProgram, uBright[1], 12);
+        unit(brightProgram, uBright[2], 14);
+        unit(downProgram, uDown[0], 13);
+        unit(upProgram, uUp[0], 13);
+        unit(compositeProgram, uComposite[0], 14);
+        unit(compositeProgram, uComposite[1], 13);
+        unit(compositeProgram, uComposite[2], 12);
         return true;
+    }
+
+    private static void unit(int program, int location, int unit) {
+        org.lwjgl.opengl.GL41C.glProgramUniform1i(program, location, unit);
     }
 
     /** 0.10.9: the lib's shader reload: free the programs; the next frame rebuilds them. */

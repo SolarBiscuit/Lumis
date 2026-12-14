@@ -95,6 +95,9 @@ final class ShaftGlsl {
             uniform vec4 u_Beam;    // x: haze (share of the mean light kept under water), y: beam gain, z: water gain
             out vec4 o_Out;
             uniform usampler3D lumis_OccTex; // 0.12.0: the near-field occupancy volume (unit 8)
+            #ifdef LUMIS_GLASS
+            uniform sampler3D lumis_OccTint; // 0.15.0: the stained glass transmittances (unit 6)
+            #endif
             uniform vec4 u_Tail;     // 0.13.1 (L2): x highest caster (camera-relative y), y 1 when known
             uniform sampler2D u_LowDepthM; // 0.13.1 (L4): the low-resolution depth (g: window depth), made first
             """ + COMMON + CAUSTIC + ShadowGlsl.VIS_POINT + ShadowGlsl.OCC + ShadowGlsl.OCC_REFINE
@@ -273,14 +276,35 @@ final class ShaftGlsl {
                             // vis, so the contrast term does not cancel it.
                             // 0.13.1 (L2): nothing casts a shadow above the highest caster: no horizon-map fetch there
                             // (the open-sky march 0.002-0.003 ms faster).
-                            float vis = u_Tail.y > 0.5 && p.y > u_Tail.x ? 1.0 : lumis_visPoint(p);
-                            // 0.12.0: near the camera, the occupancy walk lets beams through windows and roof holes
-                            // (0.13.1: within 24 blocks, was 32).
-                            if (sMid < 24.0) {
-                                vis = lumis_occRefine(p, vis, lumis_OccMod.w);
+                            float vis = 1.0;
+                            float blockerDist = 0.0;
+                            bool underOwn = false;
+                            if (!(u_Tail.y > 0.5 && p.y > u_Tail.x)) {
+                                float nearW;
+                                vis = lumis_visPointInfo(p, blockerDist, underOwn, nearW);
                             }
-                            vis *= atmos_cloudShadow(p);
+                            // 0.12.0: near the camera, the occupancy walk lets beams through windows and roof holes
+                            // (0.13.1: within 24 blocks, was 32; 0.14.4: not where the blocker is beyond the walk).
+                            bool walk = underOwn || blockerDist <= lumis_OccMod.w + 1.5;
+            #ifdef LUMIS_GLASS
+                            // 0.15.0: beams take the colour of stained glass they came through.
+                            vec3 glass = vec3(1.0);
+                            walk = walk || lumis_glassAhead(p, lumis_Sun.xyz, lumis_OccMod.w);
+            #endif
+                            if (sMid < 24.0 && walk) {
+                                vis = lumis_occRefine(p, vis, lumis_OccMod.w);
+            #ifdef LUMIS_GLASS
+                                glass = lumis_occGlass.rgb;
+            #endif
+                            }
+                            // 0.14.4: no cloud tap for a sample already in shadow.
+                            if (vis > 0.0) {
+                                vis *= atmos_cloudShadow(p);
+                            }
                             vec3 tint = mix(u_TintLow.rgb, u_TintHigh.rgb, clamp(above * u_TintLow.w, 0.0, 1.0));
+            #ifdef LUMIS_GLASS
+                            tint *= glass;
+            #endif
                             inscatter += weight * vis;
                             inscatterTint += (weight * vis) * tint;
                         }
@@ -343,7 +367,11 @@ final class ShaftGlsl {
                     return;
                 }
                 // 0.14.1 (LR-2): same-side neighbours only (view depth within about 20%; sky is 1e5), variance box.
-                float logD = log(max(texelFetch(u_LowDepthR, px, 0).r, 0.05));
+                // 0.14.4: the same test on a ratio (|ln dQ - ln dC| > 0.2 is dQ > dC e^0.2 or dQ < dC e^-0.2), without
+                // the ten logarithms a texel.
+                vec2 centre = texelFetch(u_LowDepthR, px, 0).rg;
+                float dHi = max(centre.r, 0.05) * 1.2214028;
+                float dLo = max(centre.r, 0.05) * 0.81873075;
                 bool edge = false;
                 vec4 lo = cur;
                 vec4 hi = cur;
@@ -353,7 +381,8 @@ final class ShaftGlsl {
                 for (int j = -1; j <= 1; j++) {
                     for (int i = -1; i <= 1; i++) {
                         ivec2 q = clamp(px + ivec2(i, j), ivec2(0), lowSize - 1);
-                        if (abs(log(max(texelFetch(u_LowDepthR, q, 0).r, 0.05)) - logD) > 0.2) {
+                        float dQ = max(texelFetch(u_LowDepthR, q, 0).r, 0.05);
+                        if (dQ > dHi || dQ < dLo) {
                             edge = true;
                             continue;
                         }
@@ -375,7 +404,7 @@ final class ShaftGlsl {
                 ivec2 size = textureSize(u_Depth, 0);
                 ivec2 fpx = min(px * u_Info.x + u_Info.x / 2, size - 1);
                 // 0.13.1 (L4): from the low-resolution depth (the resolve 0.002 ms faster).
-                float depth = texelFetch(u_LowDepthR, px, 0).g;
+                float depth = centre.g;
                 vec3 rel = lumis_relDepth(u_InvViewProj, fpx, size, depth);
                 float sky = depth >= 1.0 ? 1.0 : 0.0;
                 vec2 uv = atmos_reproject(sky > 0.5 ? normalize(rel) : rel, sky);
