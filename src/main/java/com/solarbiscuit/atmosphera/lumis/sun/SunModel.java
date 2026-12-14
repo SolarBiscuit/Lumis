@@ -22,6 +22,8 @@ public final class SunModel {
     public static float dirY = 1f;
     public static float dirZ;
     public static float strength;
+    /** 0.15.6: the strength a clear sky would give now (rain and thunder left out). */
+    public static float clearStrength;
     /** Height of the sun: 1 at noon, 0 at the horizon, -1 at midnight. */
     public static float sunHeight = 1f;
     // Sunlit-face colour, shade colour and sky-light colour (each luminance 1; the sky light up to 1.9 under a nebula, 0.11.1).
@@ -86,6 +88,7 @@ public final class SunModel {
             }
         }
         strength = profile.sun() ? light * weather : 0f;
+        clearStrength = profile.sun() ? light : 0f;
 
         // Golden hour near the horizon, night below it; morning when the sun is in the east.
         float golden = 1f - smoothstep(0.08f, 0.5f, Math.abs(sy));

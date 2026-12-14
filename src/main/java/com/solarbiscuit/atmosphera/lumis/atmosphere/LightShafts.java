@@ -119,6 +119,7 @@ public final class LightShafts {
     private static final int CAP_LINES_HIGH = 720;
     /** Block glow in the mist: gain on the colour volume's level squared (tuned in the night glow scene). */
     private static final float GLOW_GAIN = 120f;
+    private static final float[] GLOW_WARM = new float[3];
     private static final Vector4f SUN = new Vector4f();
     private static final Matrix4f VIEW_PROJ = new Matrix4f();
 
@@ -525,9 +526,14 @@ public final class LightShafts {
                 float tintAmount = LumisConfig.shaftHeightTint.get().floatValue();
                 setTint(p.u()[8], lerp(0.97f, 0.90f, golden), lerp(0.92f, 0.78f, golden), tintAmount, 1f / 96f);
                 setTint(p.u()[9], 0.98f, 1.07f, tintAmount, 0f, 0.93f);
-                // Block glow: mostly a night effect (sunlight swamps it by day).
-                float glowGain = glowOn ? glowOption * GLOW_GAIN * (1f - 0.8f * Math.min(1f, SunModel.strength)) : 0f;
+                // Block glow: mostly a night effect (sunlight swamps it by day). 0.15.6 (LR-8): by the light of a clear
+                // sky (rain took the sun's strength away and raised the glow four times by day), and it grows with the
+                // square root of what rain and dusk add to the mist (9 times the mist in a rainy dusk whited lights out).
+                float glowGain = glowOn ? glowOption * GLOW_GAIN * (1f - 0.8f * Math.min(1f, SunModel.clearStrength))
+                        / (float) Math.sqrt((1f + 2f * golden) * (1f + 2f * rain)) : 0f;
                 GL20C.glUniform4f(p.u()[10], glowGain, ColoredLight.glowReach(), 0f, 0f);
+                com.solarbiscuit.atmosphera.lumis.lightmap.LightmapGrader.airColour(level, GLOW_WARM);
+                GL20C.glUniform4f(p.u()[25], GLOW_WARM[0], GLOW_WARM[1], GLOW_WARM[2], 0f);
                 GL13C.glActiveTexture(GL13C.GL_TEXTURE14);
                 GlCalls.bindTexture(GL12C.GL_TEXTURE_3D, glowOn ? ColoredLight.glowTexture() : 0);
                 hueBound = true;
@@ -752,7 +758,7 @@ public final class LightShafts {
                 "u_Depth", "lumis_Horizon", "u_InvViewProj", "u_Info", "u_Light", "u_Medium", "u_Shape",
                 "u_Phase", "u_TintLow", "u_TintHigh", "u_Glow", "u_Hue", "u_Temporal",
                 "u_Water", "u_Absorb", "atmos_ColumnField", "u_HueDim", "u_Base", "u_Beam", "atmos_CloudShadowMap", "atmos_CloudT",
-                "lumis_OccTex", "u_Tail", "u_LowDepthM", "lumis_OccTint");
+                "lumis_OccTex", "u_Tail", "u_LowDepthM", "lumis_OccTint", "u_Warm");
         rayMask = Program.of("Lumis sun-ray mask", header + com.solarbiscuit.atmosphera.lib.world.CloudCover.GLSL
                 + ShaftGlsl.RAY_MASK, "u_Info", "u_SunPos", "u_Ray", "atmos_CloudT");
         rayMaskWater = Program.of("Lumis Snell-window ray mask", header + ShaftGlsl.RAY_MASK_WATER, "u_Info", "u_SunPos",

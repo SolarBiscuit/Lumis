@@ -88,6 +88,7 @@ final class ShaftGlsl {
             uniform vec4 u_TintLow; // rgb: air colour at the base height, w: 1 / blocks to the high colour
             uniform vec4 u_TintHigh;// rgb: air colour high up
             uniform vec4 u_Glow;    // x: block glow gain (0 off), y: glow reach (blocks from the camera)
+            uniform vec4 u_Warm;    // 0.15.6: rgb: colour of neutral block light (flames) in the air, luminance 1
             uniform vec4 u_Temporal; // x: this frame's jitter offset (0 without temporal accumulation)
             uniform vec4 u_Water;   // x: 1 = camera under water, y: water surface above the camera (camera-relative y),
                                     // z: caustic strength
@@ -180,9 +181,14 @@ final class ShaftGlsl {
                 float level = h.a / h.b;
                 // 0.14.0 (R-4): the colour fades towards the edge of a light's reach, as on terrain (HueGlsl lumis_edge).
                 float edge = 1.0 - lumis_HueEdge.x * (1.0 - smoothstep(0.0, lumis_HueEdge.y, level * 15.0));
-                vec2 ch = (h.rg / h.b - 0.5) * 4.0 * (lumis_HueMix.w * edge);
+                vec2 hue = (h.rg / h.b - 0.5) * 4.0;
+                vec2 ch = hue * (lumis_HueMix.w * edge);
                 float tmp = 1.0 - ch.y;
                 vec3 tint = max(vec3(tmp + ch.x, 1.0 + ch.y, tmp - ch.x), 0.0);
+                // 0.15.6 (LR-8): tints are relative to a torch, which terrain gets warm from the lightmap. The air does
+                // not go through it, so flames glowed pure white: neutral light takes the warm colour here. By the
+                // light's own colour, not the one faded towards the edge, so a blue light does not turn orange there.
+                tint *= mix(u_Warm.rgb, vec3(1.0), smoothstep(0.05, 0.4, length(hue)));
                 tint /= max(dot(tint, vec3(0.2126, 0.7152, 0.0722)), 0.05);
                 // Dark light (0.8.1) does not glow: its share of the light dims the glow.
                 tint *= 1.0 - clamp(textureLod(u_HueDim, (q + atmos_CameraPos.xyz) * lumis_HueMix.xyx, 0.0).r / h.b, 0.0, 1.0)
@@ -308,8 +314,15 @@ final class ShaftGlsl {
                             inscatter += weight * vis;
                             inscatterTint += (weight * vis) * tint;
                         }
-                        if (glow && sMid < u_Glow.y) {
-                            glowLight += weight * lumis_glow(dir * sMid);
+                        // 0.15.6 (LR-8): jittered like the sun's sample. At the fixed middle of each step a light swelled
+                        // and faded as it passed the steps' middles while walking (0.4 to 1.8 times its true glow). A long
+                        // step takes two, half a step apart: a light reaches 14 blocks, and far steps are longer.
+                        if (glow && s0 < u_Glow.y) {
+                            vec3 g = lumis_glow(p);
+                            if (ds > 4.0) {
+                                g = 0.5 * (g + lumis_glow(dir * (s0 + ds * fract(jitter + 0.5))));
+                            }
+                            glowLight += weight * g;
                         }
                     }
                     unshadowed += weight;

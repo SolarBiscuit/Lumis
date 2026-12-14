@@ -28,6 +28,8 @@ public final class LightmapGrader {
     private static final float[] SKY = new float[3];
     private static int lastKelvin = -1;
     private static final float[] KELVIN = new float[3];
+    /** Vanilla's lightmap colour at block level 10, about the middle of a torch's reach. */
+    private static final float[] VANILLA_WARM = {1f, 0.82f, 0.55f};
     private static long signature = Long.MIN_VALUE;
     /** Last grading, and since when the grading has been expected (feature active, game running). */
     private static long gradedAt;
@@ -38,6 +40,20 @@ public final class LightmapGrader {
     private static boolean gradedValid;
 
     private LightmapGrader() {
+    }
+
+    /**
+     * 0.15.6: the colour of a torch's light in the air (the shafts' block glow, which does not go through the lightmap):
+     * vanilla's block-light colour times the warmth graded into the lightmap, luminance 1. Render thread.
+     */
+    public static void airColour(ClientLevel level, float[] out) {
+        kelvin(DimensionProfiles.get(level).blockKelvin());
+        float warmth = LightFeatures.lightmap != null && LightFeatures.lightmap.isActive()
+                ? LumisConfig.blockWarmth.get().floatValue() : 0f;
+        for (int i = 0; i < 3; i++) {
+            out[i] = VANILLA_WARM[i] * (1f + (KELVIN[i] - 1f) * warmth);
+        }
+        SunModel.normalise(out);
     }
 
     /** Torch flicker: the random kick of one tick, scaled by the option. */
