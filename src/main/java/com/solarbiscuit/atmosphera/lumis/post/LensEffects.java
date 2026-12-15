@@ -149,7 +149,7 @@ public final class LensEffects {
 
     /** No lens flare (or sun bloom core) under water, in lava, while blind, or with the sun below the horizon. */
     private static boolean sunUsable(Minecraft mc) {
-        if (mc.gameRenderer.getMainCamera().getFluidInCamera() != FogType.NONE) {
+        if (com.solarbiscuit.atmosphera.lib.client.CameraFluid.get() != FogType.NONE) {
             return false;
         }
         if (mc.player != null && (mc.player.hasEffect(MobEffects.BLINDNESS) || mc.player.hasEffect(MobEffects.DARKNESS))) {

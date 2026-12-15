@@ -693,6 +693,9 @@ final class HueVolume {
         final float[] sumCo = new float[4096];
         final float[] sumCg = new float[4096];
         final float[] sumDark = new float[4096];
+        /** LR-12: the lights of a merged flood, brightest first; and the dev check's per-light result. */
+        final int[] order = new int[MAX_EMITTERS];
+        final byte[] checkOut = new byte[SECTION_BYTES];
         int counter;
     }
 
@@ -745,6 +748,24 @@ final class HueVolume {
                 }
             }
         }
+        boolean merged = sameColor(job);
+        if (job.count > 1) {
+            MULTI_JOBS.incrementAndGet();
+        }
+        if (merged) {
+            MERGED_JOBS.incrementAndGet();
+            if (CHECK) {
+                check(job, s);
+                return;
+            }
+        }
+        boolean anyDark = !(merged && floodMerged(job, s)) && floodEach(job, s);
+        finish(job, s, anyDark);
+    }
+
+    /** One flood per light (the path since 0.5.3); returns whether a dark light reached the section. */
+    private static boolean floodEach(Job job, Scratch s) {
+        byte[] actual = s.actual;
         Arrays.fill(s.sumW, 0f);
         Arrays.fill(s.sumCo, 0f);
         Arrays.fill(s.sumCg, 0f);
@@ -824,6 +845,186 @@ final class HueVolume {
                 }
             }
         }
+        return anyDark;
+    }
+
+    /** LR-12: two or more lights, all of one color and none of them dark. */
+    private static boolean sameColor(Job job) {
+        if (job.count < 2) {
+            return false;
+        }
+        int[] e = job.emitters;
+        int co = e[4];
+        int cg = e[5];
+        if (co == -128 && cg == -128) {
+            return false;
+        }
+        for (int i = 1; i < job.count; i++) {
+            if (e[i * 6 + 4] != co || e[i * 6 + 5] != cg) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * 0.15.8 (LR-12): one flood from all the section's lights at once, when they share one color and none is dark.
+     * <p>
+     * Each cell keeps the highest level any light reaches it with. A step's level ({@code min(level - 1, actual)}) only
+     * grows with the level it starts from, so that maximum is the level the brightest light alone would bring, and a
+     * cell is reached exactly when some light reaches it in {@link #floodEach}. With one color, the color of every lit
+     * cell is that color whatever the weights, so the section comes out the same (up to float rounding in the
+     * weighted mean, at most one step of 255), with one flood instead of up to 64. The lights are seeded brightest
+     * first, so few cells are raised twice. Returns false, and the caller floods per light, if the queue overflowed.
+     */
+    private static boolean floodMerged(Job job, Scratch s) {
+        Arrays.fill(s.sumW, 0f);
+        Arrays.fill(s.sumCo, 0f);
+        Arrays.fill(s.sumCg, 0f);
+        Arrays.fill(s.sumDark, 0f);
+        byte[] actual = s.actual;
+        byte[] level = s.level;
+        int[] stamp = s.stamp;
+        int[] queue = s.queue;
+        int[] visited = s.visited;
+        int[] order = s.order;
+        int mask = queue.length - 1;
+        int[] e = job.emitters;
+        int seeds = 0;
+        for (int i = 0; i < job.count; i++) {
+            int o = i * 6;
+            int ex = e[o] + 17;
+            int ey = e[o + 1] + 17;
+            int ez = e[o + 2] + 17;
+            if (ex < 1 || ey < 1 || ez < 1 || ex > R - 2 || ey > R - 2 || ez > R - 2
+                    || e[o + 3] <= DIST[(ey * R + ez) * R + ex]) {
+                continue;
+            }
+            int j = seeds++;
+            while (j > 0 && e[order[j - 1] * 6 + 3] < e[o + 3]) {
+                order[j] = order[j - 1];
+                j--;
+            }
+            order[j] = i;
+        }
+        if (seeds == 0) {
+            return true; // nothing reaches the section: the sums stay zero
+        }
+        if (s.counter == Integer.MAX_VALUE) {
+            Arrays.fill(stamp, 0);
+            s.counter = 0;
+        }
+        int cur = ++s.counter;
+        int head = 0;
+        int tail = 0;
+        int nVisited = 0;
+        for (int k = 0; k < seeds; k++) {
+            int o = order[k] * 6;
+            int start = ((e[o + 1] + 17) * R + e[o + 2] + 17) * R + e[o] + 17;
+            if (stamp[start] == cur) {
+                continue; // a light in the same block, seeded before, is at least as bright
+            }
+            stamp[start] = cur;
+            level[start] = (byte) e[o + 3];
+            if (TARGET[start] >= 0) {
+                visited[nVisited++] = start;
+            }
+            queue[tail++ & mask] = start;
+        }
+        while (head != tail) {
+            int c = queue[head++ & mask];
+            int lv = level[c];
+            if (lv <= 1) {
+                continue;
+            }
+            for (int d = 0; d < 6; d++) {
+                int n = c + STEP[d];
+                int nl = Math.min(lv - 1, actual[n]);
+                if (nl <= DIST[n] || stamp[n] == cur && level[n] >= nl) {
+                    continue;
+                }
+                if (tail - head >= queue.length) {
+                    return false;
+                }
+                if (stamp[n] != cur && TARGET[n] >= 0) {
+                    visited[nVisited++] = n;
+                }
+                stamp[n] = cur;
+                level[n] = (byte) nl;
+                queue[tail++ & mask] = n;
+            }
+        }
+        float co = e[order[0] * 6 + 4] / 63f;
+        float cg = e[order[0] * 6 + 5] / 63f;
+        for (int v = 0; v < nVisited; v++) {
+            int c = visited[v];
+            float w = level[c];
+            int t = TARGET[c];
+            s.sumW[t] += w;
+            s.sumCo[t] += w * co;
+            s.sumCg[t] += w * cg;
+        }
+        return true;
+    }
+
+    /**
+     * Dev check ({@code hue_check=true} in atmospheralib-dev.properties): a section that can take the merged flood is
+     * computed both ways; the per-light result is kept, and the bytes that differ and both times are counted and logged
+     * every 50 sections.
+     */
+    private static void check(Job job, Scratch s) {
+        long t0 = System.nanoTime();
+        boolean dark = floodEach(job, s);
+        finish(job, s, dark);
+        long t1 = System.nanoTime();
+        byte[] ref = s.checkOut;
+        boolean refLit = job.lit;
+        System.arraycopy(job.out, 0, ref, 0, ref.length);
+        long t1b = System.nanoTime(); // the copy counts for neither
+        boolean done = floodMerged(job, s);
+        if (done) {
+            finish(job, s, false);
+        }
+        long t2 = System.nanoTime();
+        if (!done) {
+            CHECK_OVERFLOW.incrementAndGet();
+        } else {
+            int differ = 0;
+            int worst = 0;
+            if (job.lit != refLit) {
+                differ = ref.length;
+                worst = 255;
+            } else if (refLit) {
+                for (int i = 0; i < ref.length; i++) {
+                    int d = Math.abs((ref[i] & 255) - (job.out[i] & 255));
+                    if (d != 0) {
+                        differ++;
+                        worst = Math.max(worst, d);
+                    }
+                }
+            }
+            final int w = worst;
+            CHECK_DIFFER.addAndGet(differ);
+            CHECK_WORST.accumulateAndGet(w, Math::max);
+            CHECK_EACH_NS.addAndGet(t1 - t0);
+            CHECK_MERGED_NS.addAndGet(t2 - t1b);
+            long n = CHECKED.incrementAndGet();
+            if (n % 50 == 0) {
+                Lumis.LOGGER.info("Light color check: {} sections merged of {} with 2+ lights; {} checked, {} bytes "
+                        + "differ (worst {}), {} overflows; per light {} ms, merged {} ms per section",
+                        MERGED_JOBS.get(), MULTI_JOBS.get(), n, CHECK_DIFFER.get(), CHECK_WORST.get(),
+                        CHECK_OVERFLOW.get(), String.format(java.util.Locale.ROOT, "%.3f", CHECK_EACH_NS.get() / 1e6 / n),
+                        String.format(java.util.Locale.ROOT, "%.3f", CHECK_MERGED_NS.get() / 1e6 / n));
+            }
+        }
+        System.arraycopy(ref, 0, job.out, 0, ref.length);
+        job.lit = refLit;
+        job.dark = dark && refLit;
+    }
+
+    /** Writes the section's texels from the sums. */
+    private static void finish(Job job, Scratch s, boolean anyDark) {
+        byte[] actual = s.actual;
         byte[] out = job.out;
         boolean lit = false;
         if (anyDark) {
@@ -1049,6 +1250,17 @@ final class HueVolume {
     /** Worker statistics: sections computed with emitters, and their total time. */
     static final AtomicLong JOBS = new AtomicLong();
     static final AtomicLong JOB_NS = new AtomicLong();
+    /** LR-12: sections with two or more lights, and those of them computed with one merged flood. */
+    static final AtomicLong MULTI_JOBS = new AtomicLong();
+    static final AtomicLong MERGED_JOBS = new AtomicLong();
+    private static final boolean CHECK = Boolean.parseBoolean(
+            com.solarbiscuit.atmosphera.lib.client.DevFlags.text("hue_check", "false"));
+    private static final AtomicLong CHECKED = new AtomicLong();
+    private static final AtomicLong CHECK_DIFFER = new AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicInteger CHECK_WORST = new java.util.concurrent.atomic.AtomicInteger();
+    private static final AtomicLong CHECK_OVERFLOW = new AtomicLong();
+    private static final AtomicLong CHECK_EACH_NS = new AtomicLong();
+    private static final AtomicLong CHECK_MERGED_NS = new AtomicLong();
 
     static String describe() {
         long n = JOBS.get();
@@ -1056,7 +1268,8 @@ final class HueVolume {
                 "%.2f", JOB_NS.get() / 1e6 / n) + " ms each";
         return texture == 0 ? "off" : sizeXZ + "x" + sizeY + "x" + sizeXZ + " (" + (sizeXZ * sizeY * sizeXZ * 4 >> 20)
                 + " MB), " + EmitterIndex.size() + " sections with emitters, " + DIRTY.size() + " queued, " + work
-                + ", " + jobsCreated + " pooled jobs";
+                + ", " + jobsCreated + " pooled jobs, " + MERGED_JOBS.get() + " of " + MULTI_JOBS.get()
+                + " sections with 2+ lights in one flood";
     }
 
     static void logOnce(String what) {

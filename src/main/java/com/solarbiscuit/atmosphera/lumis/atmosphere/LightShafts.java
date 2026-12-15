@@ -242,7 +242,7 @@ public final class LightShafts {
         BlockPos eye = EYE.set(Mth.floor(camera.x), Mth.floor(camera.y), Mth.floor(camera.z));
         float target = level.getBrightness(LightLayer.SKY, eye) / 15f;
         eyeSky += (target - eyeSky) * Math.min(1f, dt * 1.5f);
-        if (mc.gameRenderer.getMainCamera().getFluidInCamera() == FogType.WATER) {
+        if (com.solarbiscuit.atmosphera.lib.client.CameraFluid.get() == FogType.WATER) {
             // Under water the eye's sky light falls by one per block of water, which the march's absorption already
             // covers: gate by the sky light just above the water column instead (0 in a flooded cave).
             int start = eye.getY();
@@ -297,7 +297,7 @@ public final class LightShafts {
             return;
         }
         Camera camera = mc.gameRenderer.getMainCamera();
-        FogType fluid = camera.getFluidInCamera();
+        FogType fluid = com.solarbiscuit.atmosphera.lib.client.CameraFluid.get(camera);
         boolean underwater = fluid == FogType.WATER;
         if (fluid != FogType.NONE && !underwater || mc.player != null
                 && (mc.player.hasEffect(MobEffects.BLINDNESS) || mc.player.hasEffect(MobEffects.DARKNESS))) {
