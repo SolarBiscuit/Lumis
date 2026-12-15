@@ -248,9 +248,6 @@ public final class ShadowGlsl {
                 if (lumis_FarShadowSun.w > 0.0 && nearW < 1.0) {
                     v += (lumis_visFar(lumis_FarShadow, p + vec3(0.0, 0.5, 0.0), n) - 1.0) * (1.0 - nearW);
                 }
-#ifdef ATMOS_CLOUD_SHADOW
-                v *= atmos_cloudShadow(p);
-#endif
                 return v;
             }
             """;

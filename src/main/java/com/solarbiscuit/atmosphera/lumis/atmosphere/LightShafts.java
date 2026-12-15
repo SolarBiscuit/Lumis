@@ -145,8 +145,6 @@ public final class LightShafts {
     private static boolean warnedFabulous;
     /** 0.14.3: this frame's march limit (blocks) for the composite's edge fallback; 0 when no march ran (RADIAL). */
     private static float marchLimit;
-    /** 0.13.8: the march's cloud gate (see render). */
-    private static boolean cloudGateOpen = true;
     /** Smoothed sky light at the eye, 0..1: no haze in caves or houses. */
     private static float eyeSky = 1f;
     /** Under water (0.7.2): smoothed sky light at the surface above the camera, and that surface (world y). */
@@ -305,16 +303,7 @@ public final class LightShafts {
                 && (mc.player.hasEffect(MobEffects.BLINDNESS) || mc.player.hasEffect(MobEffects.DARKNESS))) {
             return;
         }
-        // 0.10.8: under a closed overcast the marched beams are invisible; skip the march (its cost) and keep the cheap path.
-        // 0.13.8: with hysteresis (off above 0.90, on again below 0.85): on HIGH the march and the cheap path use
-        // different target sizes, and cover hovering at 0.9 freed and reallocated the targets every few frames.
-        float sunCover = com.solarbiscuit.atmosphera.lib.world.CloudCover.sunCover();
-        if (sunCover > 0.9f) {
-            cloudGateOpen = false;
-        } else if (sunCover < 0.85f) {
-            cloudGateOpen = true;
-        }
-        boolean marchPossible = LumisConfig.shaftMode.get() == Mode.AUTO && SunShadows.ready() && cloudGateOpen;
+        boolean marchPossible = LumisConfig.shaftMode.get() == Mode.AUTO && SunShadows.ready();
         float waterOption = LumisConfig.shaftUnderwaterOn.get() ? LumisConfig.shaftUnderwater.get().floatValue() : 0f;
         // 0.10.5: under water the type is its own (underwater_mode), not the air type: RADIAL in the air used to turn
         // everything off under water. Beams need sun shadows; without them the rays run alone.
@@ -460,12 +449,6 @@ public final class LightShafts {
                 GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, HorizonMap.texture());
                 Program p = march;
                 GlCalls.useProgram(p.id());
-                // Cloud shadow map (lib CloudShadowShader, 0.10.8) on unit 10; 0 without a cloud mod (not sampled).
-                GL13C.glActiveTexture(GL13C.GL_TEXTURE10);
-                GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, com.solarbiscuit.atmosphera.lib.world.CloudCover.shadowTexture());
-                // 0.11.5: the clouds' on-screen transmittance on unit 9 (sky pixels only; 0 without a cloud mod, not sampled).
-                GL13C.glActiveTexture(GL13C.GL_TEXTURE9);
-                GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, com.solarbiscuit.atmosphera.lib.world.CloudCover.transmittanceTexture());
                 // 0.12.0: the occupancy volume on unit 8 (3D; 0 while off, and lumis_OccCam.w is 0 then).
                 GL13C.glActiveTexture(GL13C.GL_TEXTURE8);
                 GlCalls.bindTexture(GL12C.GL_TEXTURE_3D, com.solarbiscuit.atmosphera.lumis.shadow.OccupancyVolume.texture());
@@ -479,7 +462,7 @@ public final class LightShafts {
                 }
                 // 0.13.1: the highest caster (L2) and the low-resolution depth on unit 7 (L4).
                 float maxTop = com.solarbiscuit.atmosphera.lib.world.ColumnField.maxTop();
-                GL20C.glUniform4f(p.u()[22], (float) (maxTop - ctx.camera().y), maxTop > -1e8f ? 1f : 0f, 0f, 0f);
+                GL20C.glUniform4f(p.u()[20], (float) (maxTop - ctx.camera().y), maxTop > -1e8f ? 1f : 0f, 0f, 0f);
                 GL13C.glActiveTexture(GL13C.GL_TEXTURE7);
                 GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, lowDepth.texture());
                 lowBound = true;
@@ -533,7 +516,7 @@ public final class LightShafts {
                         / (float) Math.sqrt((1f + 2f * golden) * (1f + 2f * rain)) : 0f;
                 GL20C.glUniform4f(p.u()[10], glowGain, ColoredLight.glowReach(), 0f, 0f);
                 com.solarbiscuit.atmosphera.lumis.lightmap.LightmapGrader.airColour(level, GLOW_WARM);
-                GL20C.glUniform4f(p.u()[25], GLOW_WARM[0], GLOW_WARM[1], GLOW_WARM[2], 0f);
+                GL20C.glUniform4f(p.u()[23], GLOW_WARM[0], GLOW_WARM[1], GLOW_WARM[2], 0f);
                 GL13C.glActiveTexture(GL13C.GL_TEXTURE14);
                 GlCalls.bindTexture(GL12C.GL_TEXTURE_3D, glowOn ? ColoredLight.glowTexture() : 0);
                 hueBound = true;
@@ -580,11 +563,6 @@ public final class LightShafts {
                     GL20C.glUniform4fv(p.u()[6], waves);
                 } else {
                     GL20C.glUniform4f(p.u()[2], RADIAL_CORE, RADIAL_FLOOR, 0f, 0f);
-                    // Cloud transmittance (lib CloudCover, 0.10.7) on unit 14; 0 without a cloud mod (not sampled).
-                    GL13C.glActiveTexture(GL13C.GL_TEXTURE14);
-                    GlCalls.bindTexture(GL11C.GL_TEXTURE_2D,
-                            com.solarbiscuit.atmosphera.lib.world.CloudCover.transmittanceTexture());
-                    sceneBound = true;
                 }
                 GlslPrograms.drawFullscreen();
                 // Blur towards the sun, finest step first: A -> B -> light.
@@ -694,10 +672,6 @@ public final class LightShafts {
             }
             GpuTimers.end("lumis_shafts_composite");
         } finally {
-            GL13C.glActiveTexture(GL13C.GL_TEXTURE9);
-            GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, 0);
-            GL13C.glActiveTexture(GL13C.GL_TEXTURE10);
-            GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, 0);
             if (sceneBound) {
                 sceneBound = false;
                 GL13C.glActiveTexture(GL13C.GL_TEXTURE14);
@@ -753,14 +727,12 @@ public final class LightShafts {
         String water = FrameUniforms.glslBlock().contains("torrente_Absorb") ? "#define LUMIS_TORRENTE\n" : "";
         marchGlass = com.solarbiscuit.atmosphera.lumis.shadow.OccupancyVolume.glassActive();
         march = Program.of("Lumis shaft march", header + water + (marchGlass ? "#define LUMIS_GLASS\n" : "")
-                        + com.solarbiscuit.atmosphera.lib.world.CloudShadowShader.GLSL
-                        + com.solarbiscuit.atmosphera.lib.world.CloudCover.GLSL + ShaftGlsl.MARCH,
+                        + ShaftGlsl.MARCH,
                 "u_Depth", "lumis_Horizon", "u_InvViewProj", "u_Info", "u_Light", "u_Medium", "u_Shape",
                 "u_Phase", "u_TintLow", "u_TintHigh", "u_Glow", "u_Hue", "u_Temporal",
-                "u_Water", "u_Absorb", "atmos_ColumnField", "u_HueDim", "u_Base", "u_Beam", "atmos_CloudShadowMap", "atmos_CloudT",
+                "u_Water", "u_Absorb", "atmos_ColumnField", "u_HueDim", "u_Base", "u_Beam",
                 "lumis_OccTex", "u_Tail", "u_LowDepthM", "lumis_OccTint", "u_Warm");
-        rayMask = Program.of("Lumis sun-ray mask", header + com.solarbiscuit.atmosphera.lib.world.CloudCover.GLSL
-                + ShaftGlsl.RAY_MASK, "u_Info", "u_SunPos", "u_Ray", "atmos_CloudT");
+        rayMask = Program.of("Lumis sun-ray mask", header + ShaftGlsl.RAY_MASK, "u_Info", "u_SunPos", "u_Ray");
         rayMaskWater = Program.of("Lumis Snell-window ray mask", header + ShaftGlsl.RAY_MASK_WATER, "u_Info", "u_SunPos",
                 "u_Ray", "u_InvViewProj", "u_ViewProj", "u_Surface", "u_Base");
         rayBlur = Program.of("Lumis sun-ray blur", header + water + ShaftGlsl.RAY_BLUR, "u_Info", "u_SunPos", "u_Step",
@@ -781,8 +753,7 @@ public final class LightShafts {
         }
         // 0.13.8: the texture units never change, so they are set once here (they were set every frame). GL 4.1
         // program uniforms (the feature needs 4.6), so the current program is left alone.
-        units(march, 0, 12, 1, 13, 11, 14, 15, 15, 16, 11, 19, 10, 20, 9, 21, 8, 23, 7, 24, 6);
-        units(rayMask, 3, 14);
+        units(march, 0, 12, 1, 13, 11, 14, 15, 15, 16, 11, 19, 8, 21, 7, 22, 6);
         units(resolve, 0, 13, 1, 14, 2, 12, 5, 11);
         units(composite, 0, 13, 1, 12, 4, 14, 6, 15);
         units(depthDown, 0, 12);

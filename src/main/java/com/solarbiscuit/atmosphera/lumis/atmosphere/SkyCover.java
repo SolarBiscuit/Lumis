@@ -34,7 +34,7 @@ public final class SkyCover {
 
     /** Once per frame: reads the cover and eases towards it. */
     static void update(float dt) {
-        float target = read();
+        float target = readNuit();
         value += (target - value) * Math.min(1f, dt / SMOOTH_SECONDS);
         // Diagnostic: one line when the cover crosses a quarter step (a sun going into or out of cloud), at most 1/s.
         int now = Math.round(value * 4f);
@@ -45,13 +45,6 @@ public final class SkyCover {
             Lumis.LOGGER.info("Light shafts: {} cover from the skybox now {}", SunModel.sunHeight > 0f ? "sun" : "moon",
                     String.format(java.util.Locale.ROOT, "%.2f", value));
         }
-    }
-
-    private static float read() {
-        // 0.10.7: clouds drawn by a cloud mod (Atmosphera, through the lib's CloudCover) hide the sun too.
-        float clouds = SunModel.sunHeight > 0f ? com.solarbiscuit.atmosphera.lib.world.CloudCover.sunCover()
-                : com.solarbiscuit.atmosphera.lib.world.CloudCover.moonCover();
-        return Math.max(clouds, readNuit());
     }
 
     private static float readNuit() {

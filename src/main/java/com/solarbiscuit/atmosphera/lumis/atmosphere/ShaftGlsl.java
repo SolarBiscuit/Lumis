@@ -278,8 +278,6 @@ final class ShaftGlsl {
                     // High in thin air a step adds nothing visible: skip its fetches.
                     if (weight > 1e-5) {
                         if (sunOn) {
-                            // Clouds shade the air too, so beams pour through cloud breaks; litShare uses the same
-                            // vis, so the contrast term does not cancel it.
                             // 0.13.1 (L2): nothing casts a shadow above the highest caster: no horizon-map fetch there
                             // (the open-sky march 0.002-0.003 ms faster).
                             float vis = 1.0;
@@ -302,10 +300,6 @@ final class ShaftGlsl {
             #ifdef LUMIS_GLASS
                                 glass = lumis_occGlass.rgb;
             #endif
-                            }
-                            // 0.14.4: no cloud tap for a sample already in shadow.
-                            if (vis > 0.0) {
-                                vis *= atmos_cloudShadow(p);
                             }
                             vec3 tint = mix(u_TintLow.rgb, u_TintHigh.rgb, clamp(above * u_TintLow.w, 0.0, 1.0));
             #ifdef LUMIS_GLASS
@@ -336,11 +330,6 @@ final class ShaftGlsl {
                 // of its light, so beams stand out from the haze instead of drowning in it.
                 float litShare = inscatter / max(unshadowed, 1e-6);
                 vec3 rays = inscatterTint * ((1.0 - u_Shape.x * litShare) * u_Shape.y);
-                // 0.11.5: over the sky the march runs behind the drawn clouds; a cloud mod's on-screen transmittance
-                // (lib CloudCover) keeps the glow off clouds in front of the sun (it only knew their shadows).
-                if (depth >= 1.0) {
-                    rays *= atmos_cloudTransmittance((vec2(px) + 0.5) / vec2(size));
-                }
                 // Block light scatters evenly (no strong forward lobe from a lamp a few blocks away).
                 o_Out = vec4(u_Light.rgb * rays * phase + glowLight * (u_Glow.x / LUMIS_PI4), transmit);
                 if (u_Info.z == 3) {
@@ -357,7 +346,7 @@ final class ShaftGlsl {
      * holds a beam where there is none now; alpha 0.25. History is ignored after a cut (lib: not continuous).
      * <p>
      * 0.14.1 (LR-2): the box only takes neighbours at about the same view depth (the same side of a silhouette, as
-     * Atmosphera's cloud resolve), as their mean +- 1.25 sigma inside their min/max, widened by a quarter. With all nine
+     * Atmosphera's former cloud resolve), as their mean +- 1.25 sigma inside their min/max, widened by a quarter. With all nine
      * neighbours in it, a block's edge texels took the sky's history (its haze, and the dimming the transmittance gives)
      * while the camera moved, so blocks looked outlined: more contrast moving than still. Texels on a silhouette keep
      * less history (alpha 0.5), and so does fast motion (0.25 up to 0.4 at 4 low-resolution texels a frame).
@@ -468,8 +457,7 @@ final class ShaftGlsl {
                 vec2 uv = gl_FragCoord.xy * float(div) / size;
                 vec2 toSun = (u_SunPos.xy - uv) * vec2(u_SunPos.z, 1.0);
                 float core = exp(-dot(toSun, toSun) / (u_Ray.x * u_Ray.x));
-                // 0.10.7: sky behind a cloud mod's clouds (Atmosphera) is not open sky for the rays.
-                o_Out = vec4(sky * (core + u_Ray.y) * atmos_cloudTransmittance(uv), 0.0, 0.0, 1.0);
+                o_Out = vec4(sky * (core + u_Ray.y), 0.0, 0.0, 1.0);
             }
             """;
 

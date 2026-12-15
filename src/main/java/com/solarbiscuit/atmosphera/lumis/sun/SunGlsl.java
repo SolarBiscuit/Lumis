@@ -114,13 +114,10 @@ final class SunGlsl {
                     vec3 lumisShade = mix(lumis_Ambient.rgb * (1.0 - lumis_Ambient.w), vec3(1.0), lumisBlock);
                     vec3 lumisSun = mix(lumis_Tint.rgb * (1.0 + lumis_Tint.w), vec3(1.0), lumisBlock);
                     float lumisT = smoothstep(-0.35, 0.35, dot(f.geoNormal, lumis_Sun.xyz));
-                    // 0.14.4: faces turned from the sun fetch neither the far map nor the clouds.
+                    // 0.14.4: faces turned from the sun do not fetch the far map.
                     if (lumisT > 0.001) {
                         // 0.10.0: in the shadow of distant terrain (lifted a block: LOD voxels are coarse).
                         lumisT *= lumis_visFar(lumis_FarShadowLod, f.relPos + f.geoNormal * 0.5 + vec3(0.0, 1.0, 0.0), f.geoNormal);
-#ifdef ATMOS_CLOUD_SHADOW
-                        lumisT *= atmos_cloudShadow(f.relPos);
-#endif
                     }
                     if (lumis_FarShadowSun.w < 0.0) {
                         // 0.10.4 debug view (shadows.lod_shadow_debug): the raw distant visibility, without the facing

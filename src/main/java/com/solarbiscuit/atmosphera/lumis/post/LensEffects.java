@@ -185,7 +185,9 @@ public final class LensEffects {
                 float edge = Math.max(Math.abs(sunU - 0.5f), Math.abs(sunV - 0.5f));
                 float onScreen = 1f - smoothstep(0.45f, 0.7f, edge);
                 float horizon = smoothstep(0f, 0.12f, SunModel.sunHeight);
-                flareFade = onScreen * horizon * SunModel.strength * (1f - 0.9f * SkyCover.get());
+                // 0.15.7: no flare in rain: the sky hides its sun then (the cloud deck's cover said so before).
+                float clear = 1f - Math.min(1f, mc.level.getRainLevel(ctx.partialTick()));
+                flareFade = onScreen * horizon * SunModel.strength * clear * (1f - 0.9f * SkyCover.get());
             }
         }
         float aspect = scene.width() / (float) Math.max(1, scene.height());
@@ -217,9 +219,6 @@ public final class LensEffects {
             if (flareFade > 0f) {
                 sunVis.bindWrite();
                 GlCalls.useProgram(sunVisProgram);
-                // Cloud transmittance (lib CloudCover, 0.10.7) on unit 13; unit 13 gets the scene colour next.
-                GL13C.glActiveTexture(GL13C.GL_TEXTURE13);
-                GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, com.solarbiscuit.atmosphera.lib.world.CloudCover.transmittanceTexture());
                 GL20C.glUniform4f(uSunVis[1], sunU, sunV, aspect, SUN_DISC);
                 GlslPrograms.drawFullscreen();
             }
@@ -399,8 +398,7 @@ public final class LensEffects {
 
     private static boolean compile() {
         String header = GlslPrograms.header460();
-        sunVisProgram = program("Lumis lens sun", header + com.solarbiscuit.atmosphera.lib.world.CloudCover.GLSL
-                + LensGlsl.SUN_VIS);
+        sunVisProgram = program("Lumis lens sun", header + LensGlsl.SUN_VIS);
         brightProgram = program("Lumis bloom bright pass", header + LensGlsl.BRIGHT);
         downProgram = program("Lumis bloom down", header + LensGlsl.DOWN);
         upProgram = program("Lumis bloom up", header + LensGlsl.UP);
@@ -410,7 +408,7 @@ public final class LensEffects {
             Lumis.LOGGER.error("Lens effects are off: a shader did not compile (see above).");
             return false;
         }
-        uSunVis = com.solarbiscuit.atmosphera.lib.gpu.PostProgram.locate(sunVisProgram, "u_Depth", "u_Sun", "atmos_CloudT");
+        uSunVis = com.solarbiscuit.atmosphera.lib.gpu.PostProgram.locate(sunVisProgram, "u_Depth", "u_Sun");
         uBright = com.solarbiscuit.atmosphera.lib.gpu.PostProgram.locate(brightProgram, "u_Scene", "u_Depth", "u_SunVis", "u_Knee", "u_Sun", "u_SunCol");
         uDown = com.solarbiscuit.atmosphera.lib.gpu.PostProgram.locate(downProgram, "u_Src");
         uUp = com.solarbiscuit.atmosphera.lib.gpu.PostProgram.locate(upProgram, "u_Src", "u_Dst");
@@ -419,7 +417,6 @@ public final class LensEffects {
         // 0.14.4: the texture units never change, so they are set once here (GL 4.1 program uniforms; the feature
         // needs 4.6).
         unit(sunVisProgram, uSunVis[0], 12);
-        unit(sunVisProgram, uSunVis[2], 13);
         unit(brightProgram, uBright[0], 13);
         unit(brightProgram, uBright[1], 12);
         unit(brightProgram, uBright[2], 14);

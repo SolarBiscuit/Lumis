@@ -90,7 +90,7 @@ Dates are not promised. Each feature release is a minor version (0.X.0). Version
 - Java **17** or newer
 - [AtmospheraLib](https://github.com/SolarBiscuit/AtmospheraLib) **0.13.0** or newer (current builds: Lumis 0.14.0, AtmospheraLib 0.13.10)
 - An Embeddium-based terrain renderer (developed and tested with Xenon 0.3.31)
-- Optional: NeoVoxy or Voxy for LODs, CheapLighting for held lights, Nuit Forged for skybox suns, Torrente (underwater shafts take its water colour; without it they use Lumis's own), Atmosphera (cloud shadows and the sunset light colour)
+- Optional: NeoVoxy or Voxy for LODs, CheapLighting for held lights, Nuit Forged for skybox suns, Torrente (underwater shafts take its water colour; without it they use Lumis's own), Atmosphera (the sunset light colour)
 
 ## Installation
 

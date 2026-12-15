@@ -2,7 +2,6 @@ package com.solarbiscuit.atmosphera.lumis.shadow;
 
 import com.solarbiscuit.atmosphera.lib.feature.AtmosFeature;
 import com.solarbiscuit.atmosphera.lib.feature.Capability;
-import com.solarbiscuit.atmosphera.lib.world.CloudShadowShader;
 import com.solarbiscuit.atmosphera.lib.gpu.FrameUniforms;
 import com.solarbiscuit.atmosphera.lib.gpu.TerrainSamplers;
 import com.solarbiscuit.atmosphera.lib.world.ColumnField;
@@ -73,7 +72,6 @@ public final class SunShadows {
                 .enabledWhen(() -> LumisConfig.shadows.enabled().get() && LumisConfig.sunShading.enabled().get())
                 .requiresGl(4, 6)
                 .register();
-        CloudShadowShader.requireInTerrain(feature);
         // 0.11.0: sunflecks under leaves read the column field's leaf flag.
         com.solarbiscuit.atmosphera.lib.world.ColumnFieldShader.requireInTerrain(feature);
         TerrainSamplers.register(feature, "lumis_Horizon", HorizonMap::texture);
@@ -182,10 +180,7 @@ public final class SunShadows {
         double x = Mth.lerp(partial, entity.xo, entity.getX());
         double y = Mth.lerp(partial, entity.yo, entity.getY());
         double z = Mth.lerp(partial, entity.zo, entity.getZ());
-        // Entities near the player take the cloud cover of the camera's sun ray.
-        // 0.14.4: under a closed overcast nothing of the sun reaches the entity, so no march.
-        float open = 1f - com.solarbiscuit.atmosphera.lib.world.CloudCover.sunCover();
-        float vis = open <= 0.001f ? 0f : visibility(x, y + entity.getBbHeight() * 0.6, z) * open;
+        float vis = visibility(x, y + entity.getBbHeight() * 0.6, z);
         if (vis >= 0.999f) {
             return packed;
         }
