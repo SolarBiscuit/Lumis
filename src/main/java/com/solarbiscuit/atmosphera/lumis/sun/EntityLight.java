@@ -1,7 +1,6 @@
 package com.solarbiscuit.atmosphera.lumis.sun;
 
 import com.mojang.blaze3d.systems.RenderSystem;
-import com.solarbiscuit.atmosphera.lumis.LumisConfig;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 
@@ -23,7 +22,7 @@ public final class EntityLight {
         if (LightFeatures.entityLight == null || !LightFeatures.entityLight.isActive()) {
             return;
         }
-        float t = SunModel.strength * LumisConfig.entityStrength.get().floatValue();
+        float t = SunModel.strength * LightSet.active().entity(); // 0.15.10: the moon has its own amount
         if (t <= 0.001f) {
             return;
         }

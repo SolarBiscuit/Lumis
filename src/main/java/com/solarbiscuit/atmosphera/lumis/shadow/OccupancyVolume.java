@@ -47,7 +47,7 @@ import java.util.function.IntConsumer;
  * in a roof, under a balcony. It only ever brightens what the horizon map shaded (see {@link ShadowGlsl#OCC}). A
  * section not scanned yet reads as solid, which is the horizon map's own answer. Render thread.
  * <p>
- * 0.15.0 "Glass" ({@code lumis:sun_glass}, option "Stained glass colours sunlight", off by default): the texture is
+ * 0.15.0 "Glass" ({@code lumis:sun_glass}, option "Stained glass colors sunlight", 0% = off by default; a strength since 0.15.10): the texture is
  * RG32UI, R the solid bits and G the stained glass, so the walk learns both from one fetch. A second 128 x 64 x 128
  * RGBA8 texture, made when the first stained glass is seen, holds each pane's transmittance; only the cells with a
  * glass bit are ever read, so only sections holding glass upload to it. The box round all the window's glass goes to
@@ -152,12 +152,16 @@ public final class OccupancyVolume {
         });
     }
 
+    /** 0.15.10: the share of the pane's colour at 100% on the slider (the 0.15.0 spike gave all of it: too strong). */
+    private static final float GLASS_SCALE = 0.5f;
+
     private static void registerGlass() {
         glassFeature = AtmosFeature.builder(Lumis.MOD_ID, "sun_glass")
                 .uses(AtmosFeature.Uses.TERRAIN_SHADER)
-                .switchedBy(LumisConfig.glassTint)
+                // 0.15.10: switched by the strength slider (0 = off) instead of a switch of its own; no overlap switch.
                 .enabledWhen(() -> LumisConfig.shadows.enabled().get() && LumisConfig.sunShading.enabled().get()
-                        && LumisConfig.nearOccupancy.enabled().get() && LumisConfig.glassTint.enabled().get())
+                        && LumisConfig.nearOccupancy.enabled().get() && LumisConfig.glassTint.get() > 0.0)
+                .respectOverlapWhen(() -> true)
                 .requiresGl(4, 6)
                 .register();
         tintSampler = TerrainSamplers.request(glassFeature, "lumis_OccTint", GL12C.GL_TEXTURE_3D,
@@ -174,9 +178,9 @@ public final class OccupancyVolume {
                     glassBound(out, BOX_MIN);
                     out[3] = running && glass && BOX_MAX[0] > BOX_MIN[0] ? 1f : 0f;
                 });
-        FrameUniforms.vec4("lumis_GlassMax", "xyz: one past the highest stained-glass block, as lumis_GlassMin", out -> {
+        FrameUniforms.vec4("lumis_GlassMax", "xyz: one past the highest stained-glass block, as lumis_GlassMin, w: tint strength 0..0.5", out -> {
             glassBound(out, BOX_MAX);
-            out[3] = 0f;
+            out[3] = GLASS_SCALE * LumisConfig.glassTint.get().floatValue();
         });
     }
 

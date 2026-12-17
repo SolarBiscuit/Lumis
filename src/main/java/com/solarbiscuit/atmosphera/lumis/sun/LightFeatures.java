@@ -67,20 +67,22 @@ public final class LightFeatures {
             out[0] = SunModel.dirX;
             out[1] = SunModel.dirY;
             out[2] = SunModel.dirZ;
-            out[3] = SunModel.strength * LumisConfig.sunStrength.get().floatValue();
+            out[3] = SunModel.strength * LightSet.active().shading();
         });
+        // 0.15.10: boost, shade color and depth from the "Sun" options by day and the "Moon" options at night.
         FrameUniforms.vec4("lumis_Tint", "rgb: sunlit-face colour (luminance 1), w: sunlit boost", out -> {
             out[0] = SunModel.SUN[0];
             out[1] = SunModel.SUN[1];
             out[2] = SunModel.SUN[2];
-            out[3] = LumisConfig.sunBoost.get().floatValue();
+            out[3] = LightSet.active().boost();
         });
         FrameUniforms.vec4("lumis_Ambient", "rgb: shade colour, w: how much darker the sky-lit share is in shade", out -> {
-            float tint = LumisConfig.shadeTint.get().floatValue();
+            LightSet light = LightSet.active();
+            float tint = light.shadeTint();
             out[0] = 1f + (SunModel.SHADE[0] - 1f) * tint;
             out[1] = 1f + (SunModel.SHADE[1] - 1f) * tint;
             out[2] = 1f + (SunModel.SHADE[2] - 1f) * tint;
-            out[3] = 0.6f * LumisConfig.shadeDepth.get().floatValue();
+            out[3] = 0.6f * light.shadeDepth();
         });
     }
 }

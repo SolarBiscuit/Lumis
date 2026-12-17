@@ -11,6 +11,7 @@ import com.solarbiscuit.atmosphera.lumis.Lumis;
 import com.solarbiscuit.atmosphera.lumis.LumisConfig;
 import com.solarbiscuit.atmosphera.lumis.lightmap.DimensionProfiles;
 import com.solarbiscuit.atmosphera.lumis.lightmap.LightmapGrader;
+import com.solarbiscuit.atmosphera.lumis.sun.LightSet;
 import com.solarbiscuit.atmosphera.lumis.sun.SunModel;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -92,7 +93,7 @@ public final class SunShadows {
             out[0] = HorizonMap.dirX;
             out[1] = HorizonMap.dirZ;
             out[2] = HorizonMap.tan;
-            out[3] = 0.04f * LumisConfig.shadowSoftness.get().floatValue();
+            out[3] = 0.04f * LightSet.active().shadowSoftness(); // 0.15.10: the sun's or the moon's
         });
         FrameUniforms.vec4("lumis_FarShadowWin", "xy: camera minus far shadow window centre (x, z), z: window size (blocks), w: 1 / cell size", out -> {
             Vec3 camera = Minecraft.getInstance().gameRenderer.getMainCamera().getPosition();
@@ -105,12 +106,12 @@ public final class SunShadows {
             out[0] = FarShadows.dirX;
             out[1] = FarShadows.dirZ;
             out[2] = FarShadows.tan;
-            float strength = running && FarShadows.texture() != 0 ? Math.max(0.01f, LumisConfig.shadowStrength.get().floatValue()) : 0f;
+            float strength = running && FarShadows.texture() != 0 ? Math.max(0.01f, LightSet.active().shadowStrength()) : 0f;
             // Negative: the debug view (0.10.4) draws the raw distant visibility on LODs.
             out[3] = LumisConfig.lodShadowDebug.get() ? -strength : strength;
         });
         FrameUniforms.vec4("lumis_ShadowMix", "x: shadow strength (0 = none), y: fade length at the window edge, z: tan(elevation) now, w: sunflecks under leaves", out -> {
-            out[0] = running && HorizonMap.valid ? LumisConfig.shadowStrength.get().floatValue() : 0f;
+            out[0] = running && HorizonMap.valid ? LightSet.active().shadowStrength() : 0f;
             out[1] = 32f;
             out[2] = HorizonMap.sameDirection ? HorizonMap.tanNow : HorizonMap.tan;
             out[3] = LumisConfig.leafDapple.get().floatValue();
@@ -152,10 +153,12 @@ public final class SunShadows {
         }
         running = true;
         entityShadows = LumisConfig.entityShadows.get();
-        sunStrength = LumisConfig.sunStrength.get().floatValue();
-        shadeDepth = LumisConfig.shadeDepth.get().floatValue();
-        softness = LumisConfig.shadowSoftness.get().floatValue();
-        strength = LumisConfig.shadowStrength.get().floatValue();
+        // 0.15.10: the sun's options by day, the moon's at night (after SunModel.update this frame).
+        LightSet light = LightSet.active();
+        sunStrength = light.shading();
+        shadeDepth = light.shadeDepth();
+        softness = light.shadowSoftness();
+        strength = light.shadowStrength();
         // The heightfield is the lib's column field since Lumis 0.7.0 (lib 0.5.0): shared with Torrente and Gale.
         ColumnField.use(SunShadows.class, level, LumisConfig.shadowQuality.get().size);
         HorizonMap.update(SunModel.dirX, SunModel.dirY, SunModel.dirZ, LumisConfig.shadowQuality.get().interval);

@@ -21,7 +21,9 @@ import net.minecraft.world.level.material.FogType;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
 import org.lwjgl.opengl.GL11C;
+import org.lwjgl.opengl.GL12C;
 import org.lwjgl.opengl.GL13C;
+import org.lwjgl.opengl.GL14C;
 import org.lwjgl.opengl.GL20C;
 import org.lwjgl.opengl.GL30C;
 
@@ -242,9 +244,26 @@ public final class LensEffects {
                     LumisConfig.lensBloomThreshold.get().floatValue(), day), KNEE, 1f, 0f);
             GL20C.glUniform4f(uBright[4], sunU, sunV, aspect, SUN_CORE);
             float core = flareFade * SUN_CORE_GAIN;
-            GL20C.glUniform4f(uBright[5], SunModel.SUN[0] * core, SunModel.SUN[1] * core, SunModel.SUN[2] * core,
-                    core > 0f ? 1f : 0f);
+            // 0.16.0 LR-4 (radiance.variant bit 512): a gold bloom core under the white-gold disc: the
+            // limb color of OH-SHINY-SUN-STUDY.md (1, 0.80, 0.50) times the sun color.
+            boolean gold = com.solarbiscuit.atmosphera.lumis.Radiance.on(com.solarbiscuit.atmosphera.lumis.Radiance.SUN);
+            GL20C.glUniform4f(uBright[5], SunModel.SUN[0] * core, SunModel.SUN[1] * core * (gold ? 0.80f : 1f),
+                    SunModel.SUN[2] * core * (gold ? 0.50f : 1f), core > 0f ? 1f : 0f);
+            // 0.16.0 VU-9 (bit 64): the light color volume on unit 15 and the screen-to-world matrix.
+            if (com.solarbiscuit.atmosphera.lumis.Radiance.on(com.solarbiscuit.atmosphera.lumis.Radiance.HUE_THRESHOLD)
+                    && com.solarbiscuit.atmosphera.lumis.color.ColoredLight.glowAvailable()) {
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE15);
+                GlCalls.bindTexture(GL12C.GL_TEXTURE_3D, com.solarbiscuit.atmosphera.lumis.color.ColoredLight.glowTexture());
+                hueBound = true;
+                GL20C.glUniformMatrix4fv(uBright[7], false,
+                        com.solarbiscuit.atmosphera.lib.gpu.GlScratch.mat4(ctx.invViewProjection()));
+            }
             GlslPrograms.drawFullscreen();
+            if (hueBound) {
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE15);
+                GlCalls.bindTexture(GL12C.GL_TEXTURE_3D, 0);
+                hueBound = false;
+            }
 
             // 3. Down the chain, then back up, adding each smaller level onto the next larger one.
             GlCalls.useProgram(downProgram);
@@ -257,10 +276,14 @@ public final class LensEffects {
             GlCalls.useProgram(upProgram);
             GL11C.glEnable(GL11C.GL_BLEND);
             GL11C.glBlendFunc(GL11C.GL_ONE, GL11C.GL_ONE);
+            // 0.16.0 VU-8 (bit 16): each smaller (wider) level is added with less weight, so the bloom keeps a tight
+            // core instead of a flat haze; the weights compound down the chain (level 4 reaches the screen at ~0.29).
+            boolean weighted = com.solarbiscuit.atmosphera.lumis.Radiance.on(com.solarbiscuit.atmosphera.lumis.Radiance.UPSAMPLE);
             for (int i = LEVELS - 1; i > 0; i--) {
                 GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, CHAIN[i].texture());
                 CHAIN[i - 1].bindWrite();
-                GL20C.glUniform4f(uUp[1], 1f / CHAIN[i - 1].width(), 1f / CHAIN[i - 1].height(), 0f, 0f);
+                GL20C.glUniform4f(uUp[1], 1f / CHAIN[i - 1].width(), 1f / CHAIN[i - 1].height(),
+                        weighted ? 1f - 0.12f * i : 1f, 0f);
                 GlslPrograms.drawFullscreen();
             }
             GL11C.glDisable(GL11C.GL_BLEND);
@@ -268,6 +291,11 @@ public final class LensEffects {
             prepared = true;
             preparedFrame = com.solarbiscuit.atmosphera.lib.client.AtmosClient.frame();
         } finally {
+            if (hueBound) {
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE15);
+                GlCalls.bindTexture(GL12C.GL_TEXTURE_3D, 0);
+                hueBound = false;
+            }
             GL13C.glActiveTexture(GL13C.GL_TEXTURE14);
             GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, 0);
             GL13C.glActiveTexture(GL13C.GL_TEXTURE13);
@@ -277,6 +305,9 @@ public final class LensEffects {
             saved.restore();
         }
     }
+
+    /** 0.16.0: the color volume is bound on unit 15 for the bright pass (VU-9) and must be unbound after. */
+    private static boolean hueBound;
 
     private static void composite(PostPasses.Context ctx) {
         Minecraft mc = Minecraft.getInstance();
@@ -322,7 +353,13 @@ public final class LensEffects {
                 GL11C.glDisable(GL11C.GL_BLEND);
             } else {
                 GL11C.glEnable(GL11C.GL_BLEND);
-                GL11C.glBlendFunc(GL11C.GL_ONE, GL11C.GL_ONE_MINUS_SRC_COLOR);
+                if (com.solarbiscuit.atmosphera.lumis.Radiance.on(com.solarbiscuit.atmosphera.lumis.Radiance.COMPOSITE)) {
+                    // 0.16.0 VU-8 (bit 32): light + scene (1 - max(light)); the shader writes max(light) as alpha. The
+                    // scene's own alpha is kept.
+                    GL14C.glBlendFuncSeparate(GL11C.GL_ONE, GL11C.GL_ONE_MINUS_SRC_ALPHA, GL11C.GL_ZERO, GL11C.GL_ONE);
+                } else {
+                    GL11C.glBlendFunc(GL11C.GL_ONE, GL11C.GL_ONE_MINUS_SRC_COLOR);
+                }
             }
             GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
             GL11C.glDisable(GL11C.GL_DEPTH_TEST);
@@ -344,7 +381,9 @@ public final class LensEffects {
             GL20C.glUniform4f(uComposite[6], vibrance, vignette, LumisConfig.lensVignetteSize.get().floatValue(), 0f);
             int tint = vignetteRgb();
             GL20C.glUniform4f(uComposite[7], (tint >> 16 & 255) / 255f, (tint >> 8 & 255) / 255f, (tint & 255) / 255f, 0f);
-            GL20C.glUniform4f(uComposite[8], scene.width(), scene.height(), grading ? 0f : 1f, 0f);
+            // w: the vertical field of view, for the 0.16.0 LR-4 glow measured in angle (projection m11 = 1 / tan(fov / 2)).
+            GL20C.glUniform4f(uComposite[8], scene.width(), scene.height(), grading ? 0f : 1f,
+                    2f * (float) Math.atan(1.0 / Math.max(1e-3, ctx.projection().m11())));
             GlslPrograms.drawFullscreen();
         } finally {
             GL13C.glActiveTexture(GL13C.GL_TEXTURE14);
@@ -409,7 +448,8 @@ public final class LensEffects {
             return false;
         }
         uSunVis = com.solarbiscuit.atmosphera.lib.gpu.PostProgram.locate(sunVisProgram, "u_Depth", "u_Sun");
-        uBright = com.solarbiscuit.atmosphera.lib.gpu.PostProgram.locate(brightProgram, "u_Scene", "u_Depth", "u_SunVis", "u_Knee", "u_Sun", "u_SunCol");
+        uBright = com.solarbiscuit.atmosphera.lib.gpu.PostProgram.locate(brightProgram, "u_Scene", "u_Depth", "u_SunVis", "u_Knee", "u_Sun", "u_SunCol",
+                "u_Hue", "u_InvViewProj");
         uDown = com.solarbiscuit.atmosphera.lib.gpu.PostProgram.locate(downProgram, "u_Src");
         uUp = com.solarbiscuit.atmosphera.lib.gpu.PostProgram.locate(upProgram, "u_Src", "u_Dst");
         uComposite = com.solarbiscuit.atmosphera.lib.gpu.PostProgram.locate(compositeProgram, "u_Scene", "u_Bloom", "u_SunVis", "u_Mix", "u_Sun", "u_SunCol", "u_Grade",
@@ -420,6 +460,7 @@ public final class LensEffects {
         unit(brightProgram, uBright[0], 13);
         unit(brightProgram, uBright[1], 12);
         unit(brightProgram, uBright[2], 14);
+        unit(brightProgram, uBright[6], 15);
         unit(downProgram, uDown[0], 13);
         unit(upProgram, uUp[0], 13);
         unit(compositeProgram, uComposite[0], 14);

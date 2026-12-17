@@ -11,7 +11,7 @@ final class WetGlsl {
     private WetGlsl() {
     }
 
-    static final String FRAG_DECL = """
+    static final String FRAG_DECL = com.solarbiscuit.atmosphera.lumis.Radiance.GLSL + """
             #ifndef LUMIS_WET_DECL
             #define LUMIS_WET_DECL
             // 0.13.3: the rain rings are AtmospheraLib's atmos_rainRings (0.11.0).
@@ -35,6 +35,11 @@ final class WetGlsl {
                         float lumisY = lumisRel.y + atmos_CameraPos.y;
                         float lumisWet = lumisTop > -1e8 ? smoothstep(lumisTop - 0.25, lumisTop + 0.05, lumisY) : 0.0;
                         lumisWet *= (lumisN.y > 0.5 ? 1.0 : 0.6) * lumis_Wet.x * (1.0 - smoothstep(96.0, 128.0, lumisDist));
+            #ifdef TORRENTE_PUDDLES
+                        // 0.15.12: Torrente 0.9.0's puddles (drawn before this) shade their own film: no second darkening,
+                        // sky reflection or rings on it.
+                        lumisWet *= 1.0 - torrente_puddleCover;
+            #endif
                         if (lumisWet > 0.003) {
                             vec3 lumisV = lumisRel / max(lumisDist, 1e-4);
                             vec3 lumisNr = lumisN;
@@ -50,7 +55,17 @@ final class WetGlsl {
                             diffuseColor.rgb *= 1.0 - 0.18 * lumisWet;
                             vec3 lumisR = reflect(lumisV, lumisNr);
                             vec3 lumisAdd = atmos_SkyColor.rgb * (lumisF * 0.8 * smoothstep(-0.2, 0.3, lumisR.y));
-                            float lumisSun = pow(max(dot(lumisR, lumis_Sun.xyz), 0.0), 96.0) * lumis_Sun.w * lumis_Wet.z;
+                            float lumisSun;
+                            if (lumis_rad(1024)) {
+                                // 0.16.0 LR-4 (radiance.variant bit 1024): the sun study's wet lobe: normalized
+                                // Blinn-Phong (s + 8) / 25 at s = 200 (wet stone), scaled to about the old peak, plus a
+                                // wide 4% sheen, so a low sun leaves a long soft glare on wet ground like Torrente's water.
+                                float lumisNH = max(dot(lumisNr, normalize(lumis_Sun.xyz - lumisV)), 0.0);
+                                lumisSun = (pow(lumisNH, 200.0) * (208.0 / 25.0) * 0.12 + pow(lumisNH, 24.0) * 0.04)
+                                        * lumis_Sun.w * lumis_Wet.z;
+                            } else {
+                                lumisSun = pow(max(dot(lumisR, lumis_Sun.xyz), 0.0), 96.0) * lumis_Sun.w * lumis_Wet.z;
+                            }
             #ifdef ATMOS_SUN_SHADOW
                             if (lumisSun > 0.001) {
                                 lumisSun *= atmos_sunVisibility(lumisRel, lumisN);

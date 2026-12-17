@@ -18,7 +18,16 @@ public final class LumisConfig {
     public static AtmosOption<Double> sunBoost;
     public static AtmosOption<Double> shadeDepth;
     public static AtmosOption<Double> shadeTint;
+    /** Moonlight strength (0.15.10: the "Moon" group's own strength; the key stays {@code sun.moon}). */
     public static AtmosOption<Double> moon;
+    /** 0.15.10: the moon's own copies of the sun's light options (shown in the "Moon" group). */
+    public static AtmosOption<Double> moonBoost;
+    public static AtmosOption<Double> moonShadeDepth;
+    public static AtmosOption<Double> moonShadeTint;
+    public static AtmosOption<Double> moonEntityStrength;
+    public static AtmosOption<Double> moonShadowStrength;
+    public static AtmosOption<Double> moonShadowSoftness;
+    public static AtmosOption<Double> moonShaftStrength;
     public static AtmosOption<Boolean> lodShading;
     public static AtmosConfig.FeatureSwitch entityLight;
     public static AtmosOption<Double> entityStrength;
@@ -32,8 +41,8 @@ public final class LumisConfig {
     public static AtmosOption<Double> leafDapple;
     /** 0.12.0: the near-field occupancy volume (sun through windows and roof holes). */
     public static AtmosConfig.FeatureSwitch nearOccupancy;
-    /** 0.15.0 "Glass": sunlight through stained glass takes its colour. */
-    public static AtmosConfig.FeatureSwitch glassTint;
+    /** 0.15.0 "Glass": sunlight through stained glass takes its colour; 0.15.10: a strength, 0 = off. */
+    public static AtmosOption<Double> glassTint;
     public static AtmosOption<Boolean> occupancyDebug;
     public static AtmosConfig.FeatureSwitch lightShafts;
     public static AtmosOption<LightShafts.Mode> shaftMode;
@@ -69,6 +78,8 @@ public final class LumisConfig {
     public static AtmosOption<Double> oreGlowStrength;
     public static AtmosOption<java.util.List<? extends String>> oreGlowBlocks;
     public static AtmosConfig.FeatureSwitch wetSheen;
+    /** 0.16.0 "Radiance" measurement build: variant bits (see {@link Radiance}); file only, removed in 0.16.1. */
+    public static AtmosOption<Integer> radianceVariant;
     public static AtmosOption<Double> wetStrength;
     public static AtmosOption<Boolean> wetRings;
     public static AtmosConfig.FeatureSwitch lens;
@@ -104,20 +115,34 @@ public final class LumisConfig {
         flicker = config.percent("flicker", 1.0, 0.0, 2.0, ChangeTier.LIVE, "Torch flicker",
                 "How much block light flickers. 100% is vanilla, 0% is steady.");
 
-        config.section("sun", "Sun shading", "Sun shading: the side of a block that faces the sun is lit, the other side is in shade.");
+        // 0.15.10: two groups, "Sun" (by day) and "Moon" (at night), each with its own light options. Groups are UI
+        // only: the moon's keys sit in the TOML section of their system ([sun], [shadows], [light_shafts]), and the old
+        // keys stay, so saved settings keep working.
+        config.section("sun", "Sun", "Sun shading: the side of a block that faces the sun (or the moon) is lit, the other side is in shade.");
         sunShading = config.featureSwitch("shading", true, "Sun shading",
                 "Sunlit faces get a warm boost and faces turned away from the sun a cooler shade, on terrain and "
-                        + "distant LODs (NeoVoxy or Distant Horizons). Only the sky-lit part changes; torch light is left alone.");
+                        + "distant LODs (NeoVoxy or Distant Horizons). Only the sky-lit part changes; torch light is left alone. "
+                        + "Also turns the moon's light on and off (the Moon group).");
         sunStrength = config.percent("strength", 1.0, 0.0, 1.0, ChangeTier.LIVE, "Sun shading strength",
-                "How strong the whole effect is.");
+                "How strong the whole effect is by day.");
         sunBoost = config.percent("sun_boost", 0.12, 0.0, 0.5, ChangeTier.LIVE, "Sunlit boost",
                 "Extra brightness on faces turned to the sun.");
         shadeDepth = config.percent("shade_depth", 0.5, 0.0, 1.0, ChangeTier.LIVE, "Shade depth",
                 "How dark faces turned away from the sun get: 50% takes 30% off their sky light, 100% takes 60% off.");
-        shadeTint = config.percent("shade_tint", 0.5, 0.0, 1.0, ChangeTier.LIVE, "Shade colour",
-                "How blue the shade is (light from the sky instead of the sun).");
+        shadeTint = config.percent("shade_tint", 0.5, 0.0, 1.0, ChangeTier.LIVE, "Shade color",
+                "How blue the shade is by day (light from the sky instead of the sun).");
+        config.group("moon", "Moon");
         moon = config.percent("moon", 0.25, 0.0, 1.0, ChangeTier.LIVE, "Moonlight",
-                "Strength of the same effect at night, lit from the moon.");
+                "How strong the moon's light is at night: moonlit faces, moon shadows and moon light shafts. Follows "
+                        + "the moon's phase (full at full moon, none at new moon). Needs sun shading.").offAtZero();
+        moonBoost = config.percent("moon_boost", 0.12, 0.0, 0.5, ChangeTier.LIVE, "Moonlit boost",
+                "Extra brightness on faces turned to the moon.");
+        moonShadeDepth = config.percent("moon_shade_depth", 0.5, 0.0, 1.0, ChangeTier.LIVE, "Moon shade depth",
+                "How dark faces turned away from the moon get: 50% takes 30% off their sky light, 100% takes 60% off "
+                        + "(times the moonlight).");
+        moonShadeTint = config.percent("moon_shade_tint", 0.5, 0.0, 1.0, ChangeTier.LIVE, "Moon shade color",
+                "How blue the shade is at night.");
+        config.group("sun", "Sun");
         lodShading = config.toggle("lod_shading", true, ChangeTier.LIVE, "Sun shading on LODs",
                 "The same shading on distant LOD terrain (NeoVoxy or Distant Horizons), so there is no lighting step "
                         + "where the LODs begin. "
@@ -127,6 +152,11 @@ public final class LumisConfig {
                 "Mobs, players and block entities are lit from the sun's side instead of vanilla's fixed directions.");
         entityStrength = config.percent("entity_strength", 0.7, 0.0, 1.0, ChangeTier.LIVE, "Entity sun light amount",
                 "How far the entity light turns towards the sun.");
+        config.group("moon", "Moon");
+        config.subheading("moon_entities", "Entities");
+        moonEntityStrength = config.percent("moon_entity_strength", 0.7, 0.0, 1.0, ChangeTier.LIVE,
+                "Entity moon light amount",
+                "How far the entity light turns towards the moon at night (needs \"Entity sun light\").");
 
         config.section("shadows", "Sun shadows", "Sun shadows: terrain, trees and buildings shade what lies behind them from the sun.");
         shadows = config.featureSwitch("enabled", true, "Sun shadows",
@@ -136,10 +166,20 @@ public final class LumisConfig {
         shadowQuality = config.choice("quality", SunShadows.Quality.MEDIUM, ChangeTier.LIVE, "Shadow distance",
                 "LOW: about 110 blocks, 1 MB of video memory. MEDIUM: about 240 blocks, 5 MB. "
                         + "HIGH: about 490 blocks, 20 MB, and smoother motion at sunrise and sunset.");
-        shadowStrength = config.percent("strength", 1.0, 0.0, 1.0, ChangeTier.LIVE, "Shadow strength",
+        config.group("sun", "Sun");
+        // 0.15.11: a heading of their own (they sat under "Entities" in 0.15.10).
+        config.subheading("sun_shadows", "Shadows and light shafts");
+        shadowStrength = config.percent("strength", 1.0, 0.0, 1.0, ChangeTier.LIVE, "Sun shadow strength",
                 "How much sunlight a shadow takes away (as much as on faces turned from the sun at 100%).");
-        shadowSoftness = config.percent("softness", 0.5, 0.0, 1.0, ChangeTier.LIVE, "Shadow softness",
-                "How soft shadow edges get with the distance to what casts them.");
+        shadowSoftness = config.percent("softness", 0.5, 0.0, 1.0, ChangeTier.LIVE, "Sun shadow softness",
+                "How soft shadow edges get with the distance to what casts them, by day.");
+        config.group("moon", "Moon");
+        config.subheading("moon_shadows", "Shadows and light shafts");
+        moonShadowStrength = config.percent("moon_strength", 1.0, 0.0, 1.0, ChangeTier.LIVE, "Moon shadow strength",
+                "How much moonlight a shadow takes away (as much as on faces turned from the moon at 100%).");
+        moonShadowSoftness = config.percent("moon_softness", 0.5, 0.0, 1.0, ChangeTier.LIVE, "Moon shadow softness",
+                "How soft shadow edges get with the distance to what casts them, at night.");
+        config.group("shadows", "Sun shadows");
         lodShadows = config.toggle("lod_shadows", true, ChangeTier.LIVE, "Shadows on distant terrain",
                 "Mountains and cliffs far away cast sun shadows on distant LOD terrain too, from coarse heights of "
                         + "that terrain (NeoVoxy 1.44.1 or newer, or Distant Horizons; not on LOW shadow distance).");
@@ -157,10 +197,12 @@ public final class LumisConfig {
                 "Within about 32 blocks, sunlight and light shafts find their way through windows, holes in roofs and "
                         + "under overhangs (a map of the blocks round you; the height map alone shades everything under a "
                         + "roof). 128 KB of video memory.");
-        glassTint = config.featureSwitch("glass_tint", false, "Stained glass colours sunlight",
+        // 0.15.10: a strength slider instead of a switch (was glass_tint, on/off); 100% is half the tint of 0.15.0.
+        glassTint = config.percent("glass_tint_strength", 0.0, 0.0, 1.0, ChangeTier.LIVE, "Stained glass colors sunlight",
                 "Within about 48 blocks, sunlight and light shafts that pass through stained glass or panes take their "
-                        + "colour (needs 'Sun through windows'). Experimental: costs some frame time near stained glass. "
-                        + "About 4 MB of video memory once stained glass is near.");
+                        + "color, this strongly (needs 'Sun through windows'). Experimental: costs some frame time near "
+                        + "stained glass. About 4 MB of video memory once stained glass is near. Off costs nothing.")
+                .offAtZero();
         leafDapple = config.percent("leaf_dapple", 0.45, 0.0, 1.0, ChangeTier.LIVE, "Sunflecks under leaves",
                 "Under a leaf canopy, patches of sunlight drift across the ground in the shade (0% = solid shade).");
 
@@ -175,8 +217,13 @@ public final class LumisConfig {
         shaftQuality = config.choice("quality", LightShafts.Quality.MEDIUM, ChangeTier.LIVE, "Light shaft quality",
                 "LOW and MEDIUM work at a quarter of the screen width (8 and 12 steps); HIGH at half (16 steps), "
                         + "sharper beams for about four times the cost.");
-        shaftStrength = config.percent("strength", 1.0, 0.0, 2.0, ChangeTier.LIVE, "Light shaft strength",
-                "How bright the beams are.");
+        config.group("sun", "Sun");
+        shaftStrength = config.percent("strength", 1.0, 0.0, 2.0, ChangeTier.LIVE, "Sun light shaft strength",
+                "How bright the sunbeams are (in the air; under water has its own strength).");
+        config.group("moon", "Moon");
+        moonShaftStrength = config.percent("moon_strength", 1.0, 0.0, 2.0, ChangeTier.LIVE, "Moon light shaft strength",
+                "How bright the moonbeams are (times the moonlight).");
+        config.group("light_shafts", "Light shafts");
         shaftMist = config.percent("mist", 0.3, 0.0, 1.0, ChangeTier.LIVE, "Mist",
                 "How thick the air is: more mist makes beams fuller and veils distant terrain.");
         shaftDistance = config.slider("distance", 128, 64, 256, 16, ChangeTier.LIVE, "Light shaft distance",
@@ -313,6 +360,16 @@ public final class LumisConfig {
                 "How far in from the corners the shading reaches.");
         lensVignetteColor = config.color("vignette_color", "#000000", ChangeTier.LIVE, "Vignette colour",
                 "The colour the corners are shaded towards, for example #000000 (black, the default) or #1A0F2E.");
+        // 0.16.0 "Radiance" measurement build (removed in 0.16.1): one file-only number picks the variants, live.
+        config.section("radiance", "Radiance measurement build", "Test switches of the 0.16.0 measurement build. 0 = the 0.15.12 picture.");
+        config.fileOnly(true);
+        radianceVariant = config.slider("variant", 0, 0, 2047, 1, ChangeTier.LIVE, "Radiance variants",
+                "Sum of the parts to turn on: 1 shadow edge (VU-10), 2 shadow micro-relief (VU-10), 4 block light in "
+                        + "shade (VU-7), 8 Karis bright pass (VU-8), 16 weighted bloom levels (VU-8), 32 bloom without "
+                        + "clipping (VU-8), 64 bloom threshold by light color (VU-9), 128 rounded shadow corners, HIGH only "
+                        + "(VU-11), 256 sun-ray gap contrast (VU-4), 512 sun look (LR-4), 1024 wet-ground sun highlight (LR-4).");
+        config.fileOnly(false);
         config.register();
+        com.solarbiscuit.atmosphera.lumis.sun.LightSet.init();
     }
 }

@@ -101,6 +101,8 @@ public final class LightShafts {
      * so the rays read as soft shafts, not a sunburst.
      */
     private static final float RADIAL_EXPOSURE = 1.5f;
+    /** 0.16.0 LR-4 (radiance.variant bit 512): faint streaks; the lens glow carries the sun's brightness. */
+    private static final float RADIAL_EXPOSURE_SUN = 0.9f;
     /**
      * 0.14.1 (LR-1): weight of each tap of the last ray pass relative to the one before it, from the pixel out to the
      * sun (0.9^11 = 0.31 at the far end), so rays fade on the way out from the sun instead of running as long, even
@@ -314,7 +316,7 @@ public final class LightShafts {
         // Under water the strength is the underwater option alone (0.10.5: it was also scaled by the air strength).
         float light = underwater
                 ? SunModel.strength * waterOption * surfaceSky * surfaceSky
-                : SunModel.strength * LumisConfig.shaftStrength.get().floatValue() * eyeSky * eyeSky;
+                : SunModel.strength * com.solarbiscuit.atmosphera.lumis.sun.LightSet.active().shaftStrength() * eyeSky * eyeSky;
         boolean sunOn = light > 0.003f;
         // Block glow (0.6.0) needs the march (AUTO with sun shadows) and coloured light holding colour somewhere.
         float glowOption = LumisConfig.shaftBlockGlow.get().floatValue();
@@ -600,7 +602,9 @@ public final class LightShafts {
                     int taps = underwater ? WATER_RAY_TAPS : RAY_TAPS;
                     GL20C.glUniform4i(p.u()[0], last ? 1 : 0, taps, debug, 0);
                     // 0.14.1 (LR-1): z jitters the first pass's taps, w is the last pass's decay per tap (air only).
-                    GL20C.glUniform4f(p.u()[2], last ? RAY_STEPS[pass] : 1f / taps, RADIAL_EXPOSURE,
+                    GL20C.glUniform4f(p.u()[2], last ? RAY_STEPS[pass] : 1f / taps,
+                            !underwater && com.solarbiscuit.atmosphera.lumis.Radiance.on(com.solarbiscuit.atmosphera.lumis.Radiance.SUN)
+                                    ? RADIAL_EXPOSURE_SUN : RADIAL_EXPOSURE,
                             !underwater && pass == 0 ? 1f : 0f, last && !underwater ? RAY_DECAY : 1f);
                     GlslPrograms.drawFullscreen();
                 }

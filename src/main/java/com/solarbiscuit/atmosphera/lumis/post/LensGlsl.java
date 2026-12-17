@@ -37,26 +37,55 @@ final class LensGlsl {
      * a 4x4 box of full-resolution pixels) on terrain, entities and particles only (sky pixels by the world depth: a
      * bright daytime sky would otherwise bloom all over), plus a bright core around the sun scaled by its visibility.
      */
-    static final String BRIGHT = """
+    static final String BRIGHT = com.solarbiscuit.atmosphera.lumis.Radiance.GLSL + """
             uniform sampler2D u_Scene;
             uniform sampler2D u_Depth;
             uniform sampler2D u_SunVis;
+            uniform sampler3D u_Hue;      // 0.16.0 VU-9: the light color volume (unit 15)
             uniform vec4 u_Knee;    // x: threshold, y: knee, z: gain
             uniform vec4 u_Sun;     // xy: sun position (0..1 screen), z: width / height, w: core radius (fraction of the height)
             uniform vec4 u_SunCol;  // rgb: sun core colour with its strength (0 = none)
+            uniform mat4 u_InvViewProj; // 0.16.0 VU-9: screen to camera-relative position
             out vec4 o_Out;
 
             void main() {
                 vec2 size = vec2(textureSize(u_Scene, 0));
                 vec2 uv = gl_FragCoord.xy * 2.0 / size;
                 vec2 o = 1.0 / size;
-                vec3 c = 0.25 * (texture(u_Scene, uv + vec2(-o.x, -o.y)).rgb + texture(u_Scene, uv + vec2(o.x, -o.y)).rgb
-                        + texture(u_Scene, uv + vec2(-o.x, o.y)).rgb + texture(u_Scene, uv + vec2(o.x, o.y)).rgb);
-                float world = 0.25 * dot(step(textureGather(u_Depth, uv, 0), vec4(0.99999)), vec4(1.0));
-                float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-                float s = clamp(l - u_Knee.x + u_Knee.y, 0.0, 2.0 * u_Knee.y);
+                vec3 c0 = texture(u_Scene, uv + vec2(-o.x, -o.y)).rgb;
+                vec3 c1 = texture(u_Scene, uv + vec2(o.x, -o.y)).rgb;
+                vec3 c2 = texture(u_Scene, uv + vec2(-o.x, o.y)).rgb;
+                vec3 c3 = texture(u_Scene, uv + vec2(o.x, o.y)).rgb;
+                const vec3 lumW = vec3(0.2126, 0.7152, 0.0722);
+                vec3 c;
+                if (lumis_rad(8)) {
+                    // 0.16.0 VU-8 (bit 8): Karis average: each tap weighed by 1 / (1 + luminance), so one bright pixel
+                    // (a far torch, an ore speck) does not flicker in and out of the bloom as the camera moves.
+                    vec4 kw = 1.0 / (1.0 + vec4(dot(c0, lumW), dot(c1, lumW), dot(c2, lumW), dot(c3, lumW)));
+                    c = (c0 * kw.x + c1 * kw.y + c2 * kw.z + c3 * kw.w) / dot(kw, vec4(1.0));
+                } else {
+                    c = 0.25 * (c0 + c1 + c2 + c3);
+                }
+                vec4 depths = textureGather(u_Depth, uv, 0);
+                float world = 0.25 * dot(step(depths, vec4(0.99999)), vec4(1.0));
+                float l = dot(c, lumW);
+                float threshold = u_Knee.x;
+                if (lumis_rad(64) && world > 0.0 && lumis_HueMix.z > 0.0) {
+                    // 0.16.0 VU-9 (bit 64): where the color volume holds strong block light (level 11 to 14 and up),
+                    // the threshold drops, more for saturated colors: lamps and lanterns in a daytime shadow bloom,
+                    // sunlit snow does not. The cell sampled is half a block in front of the nearest surface.
+                    float d = min(min(depths.x, depths.y), min(depths.z, depths.w));
+                    vec4 p = u_InvViewProj * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+                    vec3 rel = p.xyz / p.w;
+                    rel -= normalize(rel) * 0.5;
+                    vec4 h = textureLod(u_Hue, (rel + atmos_CameraPos.xyz) * lumis_HueMix.xyx, 0.0);
+                    float hint = h.b > 0.02 ? smoothstep(0.72, 0.96, h.a / h.b) : 0.0;
+                    float sat = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+                    threshold = max(0.25, threshold - (0.28 + 0.12 * sat) * hint);
+                }
+                float s = clamp(l - threshold + u_Knee.y, 0.0, 2.0 * u_Knee.y);
                 s = s * s / (4.0 * u_Knee.y + 1e-5);
-                vec3 bright = c * (max(s, l - u_Knee.x) / max(l, 1e-4) * u_Knee.z * world);
+                vec3 bright = c * (max(s, l - threshold) / max(l, 1e-4) * u_Knee.z * world);
                 if (u_SunCol.a > 0.0) {
                     vec2 d = (uv - u_Sun.xy) * vec2(u_Sun.z, 1.0);
                     float vis = texelFetch(u_SunVis, ivec2(0), 0).r;
@@ -89,7 +118,7 @@ final class LensGlsl {
      */
     static final String UP = """
             uniform sampler2D u_Src;
-            uniform vec4 u_Dst;     // xy: 1 / destination size
+            uniform vec4 u_Dst;     // xy: 1 / destination size, z: weight of this level (0.16.0 VU-8 bit 16; 1 = 0.15.12)
             out vec4 o_Out;
 
             void main() {
@@ -103,7 +132,7 @@ final class LensGlsl {
                 c += texture(u_Src, uv + vec2(h.x, -h.y)).rgb * 2.0;
                 c += texture(u_Src, uv + vec2(-h.x, h.y)).rgb * 2.0;
                 c += texture(u_Src, uv + vec2(h.x, h.y)).rgb * 2.0;
-                o_Out = vec4(c / 12.0, 1.0);
+                o_Out = vec4(c * (u_Dst.z / 12.0), 1.0);
             }
             """;
 
@@ -119,7 +148,7 @@ final class LensGlsl {
      *   <li>vignette, last.</li>
      * </ol>
      */
-    static final String COMPOSITE = """
+    static final String COMPOSITE = com.solarbiscuit.atmosphera.lumis.Radiance.GLSL + """
             // 0.11.2: reads a copy of the scene (LensEffects.source), not the attachment it draws into.
             uniform sampler2D u_Scene;
             uniform sampler2D u_Bloom;
@@ -129,7 +158,7 @@ final class LensGlsl {
             uniform vec4 u_SunCol;  // rgb: sun colour (luminance 1)
             uniform vec4 u_Grade;   // x: vibrance (-1..1, 0 neutral), y: vignette strength (0 off), z: vignette size
             uniform vec4 u_Vignette; // rgb: vignette colour (0.8.4; black = the 0.8.0 darkening)
-            uniform vec4 u_Size;    // xy: scene size in pixels, z: 1 = write the light only (hardware blend)
+            uniform vec4 u_Size;    // xy: scene size in pixels, z: 1 = write the light only (hardware blend), w: vertical field of view (radians)
             out vec4 o_Out;
 
             float lumis_disc(float d, float r) {
@@ -157,7 +186,14 @@ final class LensGlsl {
                                     1.0 - smoothstep(0.0, 0.012, abs(ds - ring.b)));
                 // 0.14.1 (LR-1): only a small glow at the sun. The six spokes (a six-blade aperture) read as a
                 // sunburst artifact over the sky's sun.
-                acc += vec3(exp(-ds * 28.0) * 0.25);
+                if (lumis_rad(512)) {
+                    // 0.16.0 LR-4 (bit 512): the glow of docs/Research/Lumis/OH-SHINY-SUN-STUDY.md, two Gaussian lobes in
+                    // the angle from the sun (sigma 0.067 and 0.20 rad): a bright core and a wide soft glow, no rim.
+                    float a = ds * u_Size.w;
+                    acc += vec3(exp(-a * a * 111.4) * 0.25 + exp(-a * a * 12.5) * 0.04);
+                } else {
+                    acc += vec3(exp(-ds * 28.0) * 0.25);
+                }
                 // 0.8.3: three times the 0.8.0 strength (at 50% the flare changed the picture by 2/255).
                 return acc * u_SunCol.rgb * 3.0;
             }
@@ -177,13 +213,19 @@ final class LensGlsl {
                     }
                 }
                 light = clamp(light, 0.0, 1.0);
+                // 0.16.0 VU-8 (bit 32): light + scene (1 - max(light)): the scene under a strong light is dimmed evenly
+                // instead of each channel on its own, so an orange glow stays orange instead of washing to white.
+                // Never above 1 (each channel of the light is at most its largest).
+                bool keepHue = lumis_rad(32);
+                float lightMax = max(light.r, max(light.g, light.b));
                 if (u_Size.z > 0.5) {
-                    // Blended with (ONE, ONE_MINUS_SRC_COLOR): light + scene (1 - light), the same screen blend.
-                    o_Out = vec4(light, 1.0);
+                    // Blended with (ONE, ONE_MINUS_SRC_COLOR): light + scene (1 - light), the same screen blend; with
+                    // bit 32 (ONE, ONE_MINUS_SRC_ALPHA) and the alpha below (LensEffects sets the blend).
+                    o_Out = vec4(light, keepHue ? lightMax : 1.0);
                     return;
                 }
                 vec3 c = texelFetch(u_Scene, px, 0).rgb;
-                c = 1.0 - (1.0 - c) * (1.0 - light);
+                c = keepHue ? light + c * (1.0 - lightMax) : 1.0 - (1.0 - c) * (1.0 - light);
                 if (u_Grade.x != 0.0) {
                     float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
                     float sat = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));

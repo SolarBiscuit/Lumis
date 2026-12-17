@@ -298,7 +298,7 @@ final class ShaftGlsl {
                             if (sMid < 24.0 && walk) {
                                 vis = lumis_occRefine(p, vis, lumis_OccMod.w);
             #ifdef LUMIS_GLASS
-                                glass = lumis_occGlass.rgb;
+                                glass = mix(vec3(1.0), lumis_occGlass.rgb, lumis_GlassMax.w); // 0.15.10: the setting
             #endif
                             }
                             vec3 tint = mix(u_TintLow.rgb, u_TintHigh.rgb, clamp(above * u_TintLow.w, 0.0, 1.0));
@@ -433,7 +433,7 @@ final class ShaftGlsl {
      * faint floor. Leaves or a ridge covering part of the core leave dark texels here, which the blur passes turn
      * into streaks.
      */
-    static final String RAY_MASK = """
+    static final String RAY_MASK = com.solarbiscuit.atmosphera.lumis.Radiance.GLSL + """
             layout(binding = 12) uniform sampler2D u_Depth;
             uniform ivec4 u_Info;   // x: divisor
             uniform vec4 u_SunPos;  // xy: sun position (0..1 screen), z: width / height
@@ -454,6 +454,9 @@ final class ShaftGlsl {
                     }
                 }
                 sky /= float(gathers * gathers * 4);
+                // 0.16.0 VU-4 (radiance.variant bit 256): gap contrast: the open share squared, so a block half
+                // covered by leaves gives a quarter, and the streaks between gaps stay dark instead of a gray veil.
+                if (lumis_rad(256)) sky *= sky;
                 vec2 uv = gl_FragCoord.xy * float(div) / size;
                 vec2 toSun = (u_SunPos.xy - uv) * vec2(u_SunPos.z, 1.0);
                 float core = exp(-dot(toSun, toSun) / (u_Ray.x * u_Ray.x));

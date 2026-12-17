@@ -102,7 +102,10 @@ public final class SunModel {
         if (sy > -0.06f && com.solarbiscuit.atmosphera.lib.world.SkySource.sunColor((float) camera.getPosition().y, SKY_SUN)
                 && Math.max(SKY_SUN[0], Math.max(SKY_SUN[1], SKY_SUN[2])) > 0.01f) {
             normalise(SKY_SUN);
-            mixInto(SUN, SKY_SUN[0], SKY_SUN[1], SKY_SUN[2], 0.85f);
+            // 0.16.0 LR-4 (radiance.variant bit 512): 0.55, so the sun keeps its own warmth (white-gold at noon, gold
+            // low) over the sky's color, which goes pale in a hazy sky.
+            mixInto(SUN, SKY_SUN[0], SKY_SUN[1], SKY_SUN[2],
+                    com.solarbiscuit.atmosphera.lumis.Radiance.on(com.solarbiscuit.atmosphera.lumis.Radiance.SUN) ? 0.55f : 0.85f);
         }
         if (dayShare > 0f) {
             float dl = 0.2126f * DAY_LIGHT[0] + 0.7152f * DAY_LIGHT[1] + 0.0722f * DAY_LIGHT[2];

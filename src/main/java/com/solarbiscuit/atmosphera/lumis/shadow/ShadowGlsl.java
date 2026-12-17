@@ -13,8 +13,46 @@ package com.solarbiscuit.atmosphera.lumis.shadow;
  * </ul>
  */
 public final class ShadowGlsl {
-    public static final String VIS_POINT = """
-            // Sun visibility of a camera-relative point: 0 in the sun's shadow, 1 lit. One texel fetch.
+    public static final String VIS_POINT = com.solarbiscuit.atmosphera.lumis.Radiance.GLSL + """
+            // Visibility against one column's shadow line at world xz (the point's own column, or a neighbor's for
+            // VU-11), for a receiver at world height wy. One texel fetch. dist: the columns to the blocker whose
+            // shadow line decides there; own: a caster above in that column (its top in 1/16 blocks over the window
+            // floor), 0 without.
+            float lumis_columnVis(vec2 xz, float wy, out float dist, out float own) {
+                ivec2 texel = ivec2(floor(xz)) & ivec2(int(lumis_ShadowWin.z) - 1);
+                vec2 h = texelFetch(lumis_Horizon, texel, 0).rg;
+                own = floor(h.y / 256.0);
+                dist = h.y - own * 256.0;
+                // Shadow height at this point: the column-center value moved along the sun direction, then corrected
+                // from the build's sun angle to the current one for the dominant blocker (dist columns away), so
+                // shadow ends glide between builds instead of stepping.
+                float along = dot(fract(xz) - 0.5, lumis_ShadowSun.xy);
+                float s = h.x + along * lumis_ShadowSun.z
+                        - max(dist - 0.5 - along, 0.0) * (lumis_ShadowMix.z - lumis_ShadowSun.z);
+                if (lumis_rad(2)) {
+                    // 0.16.0 VU-10 (bit 2): world-locked micro-relief: the receiver height wobbles by up to 0.065
+                    // blocks, more with a distant blocker, so long straight edges do not read as ruled lines.
+                    float relief = sin(xz.x * 7.3 + sin(xz.y * 5.1) * 1.4) * sin(xz.y * 6.9 - sin(xz.x * 4.7) * 1.3);
+                    wy += relief * clamp(dist * 0.014, 0.0, 0.065);
+                }
+                if (lumis_rad(1)) {
+                    // 0.16.0 VU-10 (bit 1): contact-hardened penumbra (tight at the blocker's foot, widening with its
+                    // distance a little faster than linearly) and a Hermite edge instead of the linear ramp.
+                    float pen = 0.025 + pow(max(dist - 0.35, 0.0), 1.12) * lumis_ShadowSun.w;
+                    return smoothstep(-0.5, 0.5, (wy - s) / pen);
+                }
+                return clamp((wy - s) / (0.04 + dist * lumis_ShadowSun.w) + 0.5, 0.0, 1.0);
+            }
+
+            // VU-11's tap: a neighbor column's visibility, 0 under a caster in that column.
+            float lumis_tapVis(vec2 xz, float wy) {
+                float d, o;
+                float v = lumis_columnVis(xz, wy, d, o);
+                return o > 0.5 && wy + 0.25 < lumis_ShadowWin.w + o / 16.0 ? 0.0 : v;
+            }
+
+            // Sun visibility of a camera-relative point: 0 in the sun's shadow, 1 lit. One texel fetch (five with
+            // VU-11 near a corner).
             // 0.14.4 also gives: blockerDist, the columns to the blocker whose shadow line decides here; underOwn, a
             // caster above in the point's own column; nearW, the near window's weight (0 outside it).
             float lumis_visPointInfo(vec3 q, out float blockerDist, out bool underOwn, out float nearW) {
@@ -25,18 +63,22 @@ public final class ShadowGlsl {
                 float edge = 0.5 * lumis_ShadowWin.z - 16.0 - max(abs(win.x), abs(win.y));
                 if (edge <= 0.0) return 1.0;
                 vec3 w = q + atmos_CameraPos.xyz;
-                ivec2 texel = ivec2(floor(w.xz)) & ivec2(int(lumis_ShadowWin.z) - 1);
-                vec2 h = texelFetch(lumis_Horizon, texel, 0).rg;
-                float own = floor(h.y / 256.0);
-                float dist = h.y - own * 256.0;
-                // Shadow height at this point: the column-centre value moved along the sun direction, then corrected
-                // from the build's sun angle to the current one for the dominant blocker (dist columns away), so
-                // shadow ends glide between builds instead of stepping.
-                float along = dot(fract(w.xz) - 0.5, lumis_ShadowSun.xy);
-                float s = h.x + along * lumis_ShadowSun.z
-                        - max(dist - 0.5 - along, 0.0) * (lumis_ShadowMix.z - lumis_ShadowSun.z);
-                float vis = clamp((w.y - s) / (0.04 + dist * lumis_ShadowSun.w) + 0.5, 0.0, 1.0);
+                float own, dist;
+                float vis = lumis_columnVis(w.xz, w.y, dist, own);
                 blockerDist = dist;
+                if (lumis_rad(128) && !(own > 0.5 && w.y + 0.25 < lumis_ShadowWin.w + own / 16.0)
+                        && dist > 1.2 && dot(q, q) < 2304.0) {
+                    // 0.16.0 VU-11 (bit 128, HIGH shadows only; the CPU clears it otherwise): four lateral taps whose
+                    // spread grows with the blocker's distance round a wall's corners like a sun of finite size.
+                    float spread = clamp((dist - 1.0) * 0.028 * (0.5 + lumis_ShadowSun.w * 12.0), 0.0, 0.75);
+                    if (spread > 0.04) {
+                        vec2 sd = lumis_ShadowSun.xy;
+                        vec2 side = vec2(-sd.y, sd.x) * spread;
+                        vec2 ahead = sd * (spread * 0.5);
+                        vis = vis * 0.36 + (lumis_tapVis(w.xz + side, w.y) + lumis_tapVis(w.xz - side, w.y)) * 0.22
+                                + (lumis_tapVis(w.xz + ahead, w.y) + lumis_tapVis(w.xz - ahead, w.y)) * 0.10;
+                    }
+                }
                 // A caster above in the same column: an overhang, a roof or a canopy.
                 if (own > 0.5 && w.y + 0.25 < lumis_ShadowWin.w + own / 16.0) {
                     underOwn = true;
@@ -241,7 +283,8 @@ public final class ShadowGlsl {
                 if (walk && dot(n, lumis_Sun.xyz) > 0.0 && dot(rel, rel) < 2304.0) {
                     v = lumis_occRefine(p, v, lumis_OccMin.w);
             #ifdef LUMIS_GLASS
-                    lumis_sunGlass = lumis_occGlass.rgb;
+                    // 0.15.10: scaled by the setting (lumis_GlassMax.w: 0.5 at 100%).
+                    lumis_sunGlass = mix(vec3(1.0), lumis_occGlass.rgb, lumis_GlassMax.w);
             #endif
                 }
             #endif

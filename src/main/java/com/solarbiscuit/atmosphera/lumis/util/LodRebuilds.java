@@ -9,7 +9,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
  * <p>
  * Every Lumis request for a NeoVoxy renderer rebuild goes through {@link #request}, which stamps the time so the late
  * recolour can keep its distance from the last rebuild. A full rebuild tears down and rebuilds every LOD mesh: the user
- * saw the LODs "reload" every 5-20 s while late emitter colours asked for one after another. 0.13.11: rebuilds asked by
+ * saw the LODs "reload" every 5-20 s while late emitter colors asked for one after another. 0.13.11: rebuilds asked by
  * others count too (the lib's LOD terrain field asks for one when it starts; lib 0.12.1).
  * <p>
  * {@link #leaving}: the level the client is leaving still renders a frame or two (the disconnect screen), where features
@@ -26,10 +26,16 @@ public final class LodRebuilds {
     public static void register() {
     }
 
-    /** Asks NeoVoxy for a renderer rebuild and stamps the time. */
+    /**
+     * Asks NeoVoxy to mesh every loaded LOD section again, so each reports its emitters, and stamps the time. 0.15.9:
+     * a remesh in place (lib 0.17.4, NeoVoxy 1.47.2+): the renderer, its geometry and shaders stay, where the full
+     * rebuild threw them away about 25 s after every join. NeoVoxy 1.47.3 also asks for the emitter words again then,
+     * so states colored after NeoVoxy first met them get their color (before, NeoVoxy kept the neutral word for the
+     * whole world and the recolour requests changed nothing). Older NeoVoxy still gets the full rebuild.
+     */
     public static void request(String reason) {
         lastNs = System.nanoTime();
-        VoxyBridge.requestRendererRebuild(reason);
+        VoxyBridge.requestSectionRemesh(reason);
     }
 
     /** Nanoseconds since Lumis, or anyone else, last asked for a rebuild. */
