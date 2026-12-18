@@ -98,10 +98,10 @@ public final class LightShafts {
     private static final float RADIAL_FLOOR = 0.015f;
     /**
      * Overall brightness of screen rays (the core average is small away from the sun). 0.14.1 (LR-1): 1.5 (was 2.0),
-     * so the rays read as soft shafts, not a sunburst.
+     * so the rays read as soft shafts, not a sunburst. 0.16.1: under water only.
      */
     private static final float RADIAL_EXPOSURE = 1.5f;
-    /** 0.16.0 LR-4 (radiance.variant bit 512): faint streaks; the lens glow carries the sun's brightness. */
+    /** 0.16.1 LR-4: in air, faint streaks; the lens glow carries the sun's brightness. */
     private static final float RADIAL_EXPOSURE_SUN = 0.9f;
     /**
      * 0.14.1 (LR-1): weight of each tap of the last ray pass relative to the one before it, from the pixel out to the
@@ -603,8 +603,7 @@ public final class LightShafts {
                     GL20C.glUniform4i(p.u()[0], last ? 1 : 0, taps, debug, 0);
                     // 0.14.1 (LR-1): z jitters the first pass's taps, w is the last pass's decay per tap (air only).
                     GL20C.glUniform4f(p.u()[2], last ? RAY_STEPS[pass] : 1f / taps,
-                            !underwater && com.solarbiscuit.atmosphera.lumis.Radiance.on(com.solarbiscuit.atmosphera.lumis.Radiance.SUN)
-                                    ? RADIAL_EXPOSURE_SUN : RADIAL_EXPOSURE,
+                            underwater ? RADIAL_EXPOSURE : RADIAL_EXPOSURE_SUN,
                             !underwater && pass == 0 ? 1f : 0f, last && !underwater ? RAY_DECAY : 1f);
                     GlslPrograms.drawFullscreen();
                 }

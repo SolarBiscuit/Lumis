@@ -241,17 +241,17 @@ public final class LensEffects {
             GlCalls.useProgram(brightProgram);
             float day = smoothstep(-0.05f, 0.25f, SunModel.sunHeight);
             GL20C.glUniform4f(uBright[3], lerp(LumisConfig.lensBloomNightThreshold.get().floatValue(),
-                    LumisConfig.lensBloomThreshold.get().floatValue(), day), KNEE, 1f, 0f);
+                    LumisConfig.lensBloomThreshold.get().floatValue(), day), KNEE, 1f,
+                    com.solarbiscuit.atmosphera.lumis.color.ColoredLight.glowAvailable() ? 1f : 0f);
             GL20C.glUniform4f(uBright[4], sunU, sunV, aspect, SUN_CORE);
             float core = flareFade * SUN_CORE_GAIN;
-            // 0.16.0 LR-4 (radiance.variant bit 512): a gold bloom core under the white-gold disc: the
-            // limb color of OH-SHINY-SUN-STUDY.md (1, 0.80, 0.50) times the sun color.
-            boolean gold = com.solarbiscuit.atmosphera.lumis.Radiance.on(com.solarbiscuit.atmosphera.lumis.Radiance.SUN);
-            GL20C.glUniform4f(uBright[5], SunModel.SUN[0] * core, SunModel.SUN[1] * core * (gold ? 0.80f : 1f),
-                    SunModel.SUN[2] * core * (gold ? 0.50f : 1f), core > 0f ? 1f : 0f);
-            // 0.16.0 VU-9 (bit 64): the light color volume on unit 15 and the screen-to-world matrix.
-            if (com.solarbiscuit.atmosphera.lumis.Radiance.on(com.solarbiscuit.atmosphera.lumis.Radiance.HUE_THRESHOLD)
-                    && com.solarbiscuit.atmosphera.lumis.color.ColoredLight.glowAvailable()) {
+            // 0.16.1 LR-4: a gold bloom core under the white-gold disc: the limb color of OH-SHINY-SUN-STUDY.md
+            // (1, 0.80, 0.50) times the sun color.
+            GL20C.glUniform4f(uBright[5], SunModel.SUN[0] * core, SunModel.SUN[1] * core * 0.80f,
+                    SunModel.SUN[2] * core * 0.50f, core > 0f ? 1f : 0f);
+            // 0.16.1 VU-9: the light color volume on unit 15 and the screen-to-world matrix; u_Knee.w says it is bound,
+            // so the shader never samples an empty unit (0.11.2).
+            if (com.solarbiscuit.atmosphera.lumis.color.ColoredLight.glowAvailable()) {
                 GL13C.glActiveTexture(GL13C.GL_TEXTURE15);
                 GlCalls.bindTexture(GL12C.GL_TEXTURE_3D, com.solarbiscuit.atmosphera.lumis.color.ColoredLight.glowTexture());
                 hueBound = true;
@@ -276,14 +276,13 @@ public final class LensEffects {
             GlCalls.useProgram(upProgram);
             GL11C.glEnable(GL11C.GL_BLEND);
             GL11C.glBlendFunc(GL11C.GL_ONE, GL11C.GL_ONE);
-            // 0.16.0 VU-8 (bit 16): each smaller (wider) level is added with less weight, so the bloom keeps a tight
-            // core instead of a flat haze; the weights compound down the chain (level 4 reaches the screen at ~0.29).
-            boolean weighted = com.solarbiscuit.atmosphera.lumis.Radiance.on(com.solarbiscuit.atmosphera.lumis.Radiance.UPSAMPLE);
+            // 0.16.1 VU-8: each smaller (wider) level is added with less weight, so the bloom keeps a tight core instead
+            // of a flat haze; the weights compound down the chain (level 4 reaches the screen at ~0.29).
             for (int i = LEVELS - 1; i > 0; i--) {
                 GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, CHAIN[i].texture());
                 CHAIN[i - 1].bindWrite();
                 GL20C.glUniform4f(uUp[1], 1f / CHAIN[i - 1].width(), 1f / CHAIN[i - 1].height(),
-                        weighted ? 1f - 0.12f * i : 1f, 0f);
+                        1f - 0.12f * i, 0f);
                 GlslPrograms.drawFullscreen();
             }
             GL11C.glDisable(GL11C.GL_BLEND);
@@ -347,19 +346,14 @@ public final class LensEffects {
             if (!RenderTargets.bindColorOnly(scene)) {
                 return;
             }
-            // 0.14.4: without grading the screen blend is the hardware's (light + scene (1 - light)): no copy, no read
-            // of the scene.
+            // 0.14.4: without grading the blend is the hardware's: no copy, no read of the scene.
             if (grading) {
                 GL11C.glDisable(GL11C.GL_BLEND);
             } else {
                 GL11C.glEnable(GL11C.GL_BLEND);
-                if (com.solarbiscuit.atmosphera.lumis.Radiance.on(com.solarbiscuit.atmosphera.lumis.Radiance.COMPOSITE)) {
-                    // 0.16.0 VU-8 (bit 32): light + scene (1 - max(light)); the shader writes max(light) as alpha. The
-                    // scene's own alpha is kept.
-                    GL14C.glBlendFuncSeparate(GL11C.GL_ONE, GL11C.GL_ONE_MINUS_SRC_ALPHA, GL11C.GL_ZERO, GL11C.GL_ONE);
-                } else {
-                    GL11C.glBlendFunc(GL11C.GL_ONE, GL11C.GL_ONE_MINUS_SRC_COLOR);
-                }
+                // 0.16.1 VU-8: light + scene (1 - max(light)); the shader writes max(light) as alpha. The scene's own
+                // alpha is kept (0.15.12: ONE, ONE_MINUS_SRC_COLOR, the screen blend).
+                GL14C.glBlendFuncSeparate(GL11C.GL_ONE, GL11C.GL_ONE_MINUS_SRC_ALPHA, GL11C.GL_ZERO, GL11C.GL_ONE);
             }
             GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
             GL11C.glDisable(GL11C.GL_DEPTH_TEST);

@@ -78,8 +78,6 @@ public final class LumisConfig {
     public static AtmosOption<Double> oreGlowStrength;
     public static AtmosOption<java.util.List<? extends String>> oreGlowBlocks;
     public static AtmosConfig.FeatureSwitch wetSheen;
-    /** 0.16.0 "Radiance" measurement build: variant bits (see {@link Radiance}); file only, removed in 0.16.1. */
-    public static AtmosOption<Integer> radianceVariant;
     public static AtmosOption<Double> wetStrength;
     public static AtmosOption<Boolean> wetRings;
     public static AtmosConfig.FeatureSwitch lens;
@@ -360,15 +358,6 @@ public final class LumisConfig {
                 "How far in from the corners the shading reaches.");
         lensVignetteColor = config.color("vignette_color", "#000000", ChangeTier.LIVE, "Vignette colour",
                 "The colour the corners are shaded towards, for example #000000 (black, the default) or #1A0F2E.");
-        // 0.16.0 "Radiance" measurement build (removed in 0.16.1): one file-only number picks the variants, live.
-        config.section("radiance", "Radiance measurement build", "Test switches of the 0.16.0 measurement build. 0 = the 0.15.12 picture.");
-        config.fileOnly(true);
-        radianceVariant = config.slider("variant", 0, 0, 2047, 1, ChangeTier.LIVE, "Radiance variants",
-                "Sum of the parts to turn on: 1 shadow edge (VU-10), 2 shadow micro-relief (VU-10), 4 block light in "
-                        + "shade (VU-7), 8 Karis bright pass (VU-8), 16 weighted bloom levels (VU-8), 32 bloom without "
-                        + "clipping (VU-8), 64 bloom threshold by light color (VU-9), 128 rounded shadow corners, HIGH only "
-                        + "(VU-11), 256 sun-ray gap contrast (VU-4), 512 sun look (LR-4), 1024 wet-ground sun highlight (LR-4).");
-        config.fileOnly(false);
         config.register();
         com.solarbiscuit.atmosphera.lumis.sun.LightSet.init();
     }

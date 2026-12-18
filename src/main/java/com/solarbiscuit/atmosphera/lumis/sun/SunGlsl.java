@@ -38,7 +38,7 @@ final class SunGlsl {
                 }
             """;
 
-    static final String FRAG_DECL = com.solarbiscuit.atmosphera.lumis.Radiance.GLSL + """
+    static final String FRAG_DECL = """
             #ifndef LUMIS_FRAG_DECL
             #define LUMIS_FRAG_DECL
             in vec3 lumis_vShade;
@@ -46,9 +46,6 @@ final class SunGlsl {
             #ifdef LUMIS_GLASS
             in float lumis_vGlassSky;
             #endif
-            // 0.16.0 VU-7 (radiance.variant bit 4): what the sun shading did to the sky-lit share of this pixel (its
-            // luminance), set before the colored light runs (order 20 < 25); -1 when not set.
-            float lumis_skyMul = -1.0;
             #endif
             """;
 
@@ -67,12 +64,6 @@ final class SunGlsl {
                         lumisT *= atmos_sunVisibility(v_AtmosRelPos, atmos_FaceNormal);
                     }
             #endif
-                    if (lumis_rad(4)) {
-                        // 0.16.0 VU-7: the multiplier of the sky-lit share (shade color in the shadow, sunlit boost in
-                        // the sun), as luminance; the colored light re-weighs its block share with it.
-                        vec3 lumisSkyMul = mix(lumis_Ambient.rgb * (1.0 - lumis_Ambient.w), lumis_Tint.rgb * (1.0 + lumis_Tint.w), lumisT);
-                        lumis_skyMul = mix(1.0, dot(lumisSkyMul, vec3(0.2126, 0.7152, 0.0722)), lumis_Sun.w);
-                    }
             #ifdef LUMIS_GLASS
                     // 0.15.0: sun through stained glass. What the sun adds over the shade takes the glass's colour, and
                     // half of the sky-lit shade with it (with the added part alone the colour barely showed).

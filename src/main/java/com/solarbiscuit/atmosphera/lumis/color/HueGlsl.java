@@ -157,16 +157,7 @@ final class HueGlsl {
                 {
                     if (lumis_vBlockShare > 0.01 && lumis_HueMix.z > 0.0) {
                         vec4 lumisT = lumis_lightTintFar(lumis_Hue, lumis_HueFarTex, v_AtmosRelPos + atmos_FaceNormal * 0.5);
-                        float lumisShare = lumis_vBlockShare;
-            #ifdef LUMIS_FRAG_DECL
-                        // 0.16.0 VU-7 (radiance.variant bit 4): the block share of the pixel after the sun shading. In a
-                        // daytime shadow the sky-lit part is dimmed, so the torch's part of what is left, and its
-                        // color, is larger: share / (share + (1 - share) * sky multiplier).
-                        if (lumis_skyMul >= 0.0) {
-                            lumisShare /= max(lumisShare + (1.0 - lumisShare) * lumis_skyMul, 0.0001);
-                        }
-            #endif
-                        diffuseColor.rgb *= mix(vec3(1.0), lumisT.rgb, clamp(lumisShare, 0.0, 1.0) * lumis_HueMix.z * lumisT.a);
+                        diffuseColor.rgb *= mix(vec3(1.0), lumisT.rgb, lumis_vBlockShare * lumis_HueMix.z * lumisT.a);
                     }
                 }
             """;
