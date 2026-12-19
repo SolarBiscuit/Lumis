@@ -38,11 +38,15 @@ public final class SunModel {
     private static final float[] SKY_SUN = new float[3];
     /** 0.11.1: light a sky event adds to the night (the lib's SkySource.nightLight: Atmosphera's nebulae). */
     private static final float[] NIGHT_LIGHT = new float[3];
+    /** 0.17.0: the "Golden sun" option this frame (also in the lib's SkySource, for Atmosphera and Torrente). */
+    public static boolean goldenSun = true;
 
     private SunModel() {
     }
 
     public static void update(ClientLevel level, float partial) {
+        goldenSun = com.solarbiscuit.atmosphera.lumis.LumisConfig.goldenSun.get();
+        com.solarbiscuit.atmosphera.lib.world.SkySource.setGoldenSun(goldenSun);
         DimensionProfiles.Profile profile = DimensionProfiles.get(level);
         // Lumis 0.7.0: the lib's sun source (audit BUG-08): Nuit's drawn sun when a skybox rotates it, else vanilla's
         // path (rises in the east, +x). Brightness and the sun/moon switch below still follow game time.
@@ -103,8 +107,8 @@ public final class SunModel {
                 && Math.max(SKY_SUN[0], Math.max(SKY_SUN[1], SKY_SUN[2])) > 0.01f) {
             normalise(SKY_SUN);
             // 0.16.1 LR-4: 0.55 (was 0.85), so the sun keeps its own warmth (white-gold at noon, gold low) over the
-            // sky's color, which goes pale in a hazy sky.
-            mixInto(SUN, SKY_SUN[0], SKY_SUN[1], SKY_SUN[2], 0.55f);
+            // sky's color, which goes pale in a hazy sky. 0.17.0: 0.85 again with the golden sun off.
+            mixInto(SUN, SKY_SUN[0], SKY_SUN[1], SKY_SUN[2], goldenSun ? 0.55f : 0.85f);
         }
         if (dayShare > 0f) {
             float dl = 0.2126f * DAY_LIGHT[0] + 0.7152f * DAY_LIGHT[1] + 0.0722f * DAY_LIGHT[2];

@@ -29,6 +29,8 @@ public final class LumisConfig {
     public static AtmosOption<Double> moonShadowSoftness;
     public static AtmosOption<Double> moonShaftStrength;
     public static AtmosOption<Boolean> lodShading;
+    /** 0.17.0: the golden sun of 0.16.1 (on) or the earlier white sun (off), in every mod that draws the sun. */
+    public static AtmosOption<Boolean> goldenSun;
     public static AtmosConfig.FeatureSwitch entityLight;
     public static AtmosOption<Double> entityStrength;
     public static AtmosConfig.FeatureSwitch shadows;
@@ -145,6 +147,12 @@ public final class LumisConfig {
                 "The same shading on distant LOD terrain (NeoVoxy or Distant Horizons), so there is no lighting step "
                         + "where the LODs begin. "
                         + "Costs about 0.07 ms of GPU time at 1440p on a fast card (more than the shading nearby).");
+        // 0.17.0 (requested 2026-12-18): one switch for the sun's whole look. The library passes it on, so Atmosphera's
+        // disc and glow and Torrente's reflection follow it too.
+        goldenSun = config.toggle("golden_sun", true, ChangeTier.LIVE, "Golden sun",
+                "A white-gold sun with a gold edge, a soft gold glow and a gold reflection on water and wet ground. Off: "
+                        + "the earlier white sun. Also changes the sun drawn by Atmosphera and its reflection in Torrente's "
+                        + "water.");
         config.subheading("entity_light", "Entities");
         entityLight = config.featureSwitch("entity_light", true, "Entity sun light",
                 "Mobs, players and block entities are lit from the sun's side instead of vanilla's fixed directions.");

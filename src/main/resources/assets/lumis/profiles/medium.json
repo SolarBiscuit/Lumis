@@ -1,0 +1,7 @@
+{
+  "shadows.quality": "MEDIUM",
+  "shadows.near_occupancy": true,
+  "light_shafts.mode": "AUTO",
+  "light_shafts.quality": "MEDIUM",
+  "colored_light.quality": "MEDIUM"
+}

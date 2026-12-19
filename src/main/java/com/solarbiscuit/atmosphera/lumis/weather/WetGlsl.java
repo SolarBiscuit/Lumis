@@ -31,7 +31,12 @@ final class WetGlsl {
                         vec3 lumisRel = v_AtmosRelPos;
                         float lumisDist = length(lumisRel);
                         // Up faces: a point just above them in their own column; walls: the column they face.
+                        // 0.17.1: under a tree's leaves or a mushroom cap the rain goes on down (lib 0.17.8 canopy depth).
+            #ifdef ATMOS_RAIN_CANOPY
+                        float lumisTop = atmos_rainTopUnderCanopy(lumisRel + lumisN * 0.5);
+            #else
                         float lumisTop = atmos_rainTop(lumisRel + lumisN * 0.5);
+            #endif
                         float lumisY = lumisRel.y + atmos_CameraPos.y;
                         float lumisWet = lumisTop > -1e8 ? smoothstep(lumisTop - 0.25, lumisTop + 0.05, lumisY) : 0.0;
                         lumisWet *= (lumisN.y > 0.5 ? 1.0 : 0.6) * lumis_Wet.x * (1.0 - smoothstep(96.0, 128.0, lumisDist));
@@ -58,9 +63,13 @@ final class WetGlsl {
                             // 0.16.1 LR-4: the sun study's wet lobe: normalized Blinn-Phong (s + 8) / 25 at s = 200
                             // (wet stone), scaled to about the old peak, plus a wide 4% sheen, so a low sun leaves a
                             // long soft glare on wet ground like Torrente's water (0.15.12: Phong, exponent 96).
+                            // 0.17.0: the golden sun switch (atmos_SunDisc.y, lib 0.17.8) picks one or the other with
+                            // no branch: g = 1 is the study's lobe, g = 0 the 0.15.12 Phong lobe.
+                            float lumisG = atmos_SunDisc.y;
                             float lumisNH = max(dot(lumisNr, normalize(lumis_Sun.xyz - lumisV)), 0.0);
-                            float lumisSun = (pow(lumisNH, 200.0) * (208.0 / 25.0) * 0.12 + pow(lumisNH, 24.0) * 0.04)
-                                    * lumis_Sun.w * lumis_Wet.z;
+                            float lumisLobe = mix(max(dot(lumisR, lumis_Sun.xyz), 0.0), lumisNH, lumisG);
+                            float lumisSun = (pow(lumisLobe, mix(96.0, 200.0, lumisG)) * mix(1.0, (208.0 / 25.0) * 0.12, lumisG)
+                                    + pow(lumisNH, 24.0) * (0.04 * lumisG)) * lumis_Sun.w * lumis_Wet.z;
             #ifdef ATMOS_SUN_SHADOW
                             if (lumisSun > 0.001) {
                                 lumisSun *= atmos_sunVisibility(lumisRel, lumisN);

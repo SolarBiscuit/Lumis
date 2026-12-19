@@ -1,0 +1,7 @@
+{
+  "shadows.quality": "LOW",
+  "shadows.near_occupancy": false,
+  "light_shafts.mode": "RADIAL",
+  "light_shafts.quality": "LOW",
+  "colored_light.quality": "LOW"
+}

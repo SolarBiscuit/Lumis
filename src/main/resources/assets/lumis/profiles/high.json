@@ -1,0 +1,7 @@
+{
+  "shadows.quality": "HIGH",
+  "shadows.near_occupancy": true,
+  "light_shafts.mode": "AUTO",
+  "light_shafts.quality": "HIGH",
+  "colored_light.quality": "HIGH"
+}

@@ -41,7 +41,6 @@ public final class Lumis {
                 com.solarbiscuit.atmosphera.lumis.coral.CoralLight.clientLeft());
         // 0.13.5: the level being left and the LOD rebuild stamp (IT-6, IT-7).
         com.solarbiscuit.atmosphera.lumis.util.LodRebuilds.register();
-        // 0.16.0: the measurement build's variant bits, in the frame block before any shader is registered.
         LightFeatures.register();
         SunShadows.register();
         com.solarbiscuit.atmosphera.lumis.shadow.OccupancyVolume.register();

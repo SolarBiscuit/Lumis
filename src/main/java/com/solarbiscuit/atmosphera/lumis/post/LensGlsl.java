@@ -140,8 +140,8 @@ final class LensGlsl {
      * the blend adds to the scene (0.14.4); with either on it reads a copy of its own pixel of the scene. Then
      * <ol>
      *   <li>bloom, added over the scene dimmed by the light's largest channel (0.16.1), so it never clips;</li>
-     *   <li>the lens flare: ghosts along the line from the sun through the screen centre, a faint chromatic halo and a
-     *       small glow at the sun (0.14.1: no six-spoke starburst), all scaled by the sun's visibility;</li>
+     *   <li>the lens flare: ghosts along the line from the sun through the screen center and a small glow at the sun
+     *       (0.14.1: no six-spoke starburst; 0.17.0: no halo ring), all scaled by the sun's visibility;</li>
      *   <li>vibrance (as NVIDIA's digital vibrance): dull colours gain saturation more than vivid ones, luminance
      *       kept; negative values desaturate evenly;</li>
      *   <li>vignette, last.</li>
@@ -154,7 +154,7 @@ final class LensGlsl {
             uniform sampler2D u_SunVis;
             uniform vec4 u_Mix;     // x: bloom strength (0 off), y: flare strength (0 off)
             uniform vec4 u_Sun;     // xy: sun position (0..1 screen), z: width / height, w: flare fade (edge, horizon, cover)
-            uniform vec4 u_SunCol;  // rgb: sun colour (luminance 1)
+            uniform vec4 u_SunCol;  // rgb: sun colour (luminance 1), w: 1 = golden sun (0.17.0)
             uniform vec4 u_Grade;   // x: vibrance (-1..1, 0 neutral), y: vignette strength (0 off), z: vignette size
             uniform vec4 u_Vignette; // rgb: vignette colour (0.8.4; black = the 0.8.0 darkening)
             uniform vec4 u_Size;    // xy: scene size in pixels, z: 1 = write the light only (hardware blend), w: vertical field of view (radians)
@@ -176,19 +176,16 @@ final class LensGlsl {
                 acc += vec3(0.65, 0.45, 1.00) * 0.030 * lumis_disc(length((uv - (u_Sun.xy + toCentre * 1.20)) * asp), 0.020);
                 acc += vec3(0.85, 1.00, 0.40) * 0.025 * lumis_disc(length((uv - (u_Sun.xy + toCentre * 1.55)) * asp), 0.090);
                 acc += vec3(1.00, 0.45, 0.55) * 0.040 * lumis_disc(length((uv - (u_Sun.xy + toCentre * 2.10)) * asp), 0.045);
-                vec2 fromSun = (uv - u_Sun.xy) * asp;
-                float ds = length(fromSun);
-                // Halo: a thin ring around the sun, red outside and blue inside.
-                vec3 ring = vec3(0.32, 0.31, 0.30);
-                acc += 0.025 * vec3(1.0 - smoothstep(0.0, 0.012, abs(ds - ring.r)),
-                                    1.0 - smoothstep(0.0, 0.012, abs(ds - ring.g)),
-                                    1.0 - smoothstep(0.0, 0.012, abs(ds - ring.b)));
+                float ds = length((uv - u_Sun.xy) * asp);
+                // 0.17.0 (requested 2026-12-18): no halo ring (a thin red-to-blue ring at 0.31 of the screen height,
+                // since 0.8.0; LegacyCode/Lumis/0.16.2-halo/). It stayed round the sun whenever the sun was on screen.
                 // 0.14.1 (LR-1): only a small glow at the sun. The six spokes (a six-blade aperture) read as a
                 // sunburst artifact over the sky's sun.
-                // 0.16.1 LR-4: the glow of docs/Research/Lumis/OH-SHINY-SUN-STUDY.md, two Gaussian lobes in the angle from
-                // the sun (sigma 0.067 and 0.20 rad): a bright core and a wide soft glow, no rim (0.15.12: exp(-28 d)).
+                // 0.16.1 LR-4: the glow of docs/Research/Lumis/OH-SHINY-SUN-STUDY.md, a Gaussian in the angle from the sun
+                // (sigma 0.067 rad), a bright core with no rim. 0.17.0: without the wide lobe (sigma 0.20 rad, 0.04),
+                // which made a permanent halo. Golden sun off: 0.15.12's exp(-28 d).
                 float a = ds * u_Size.w;
-                acc += vec3(exp(-a * a * 111.4) * 0.25 + exp(-a * a * 12.5) * 0.04);
+                acc += vec3(u_SunCol.w > 0.5 ? exp(-a * a * 111.4) * 0.25 : exp(-ds * 28.0) * 0.25);
                 // 0.8.3: three times the 0.8.0 strength (at 50% the flare changed the picture by 2/255).
                 return acc * u_SunCol.rgb * 3.0;
             }

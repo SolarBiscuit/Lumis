@@ -246,9 +246,10 @@ public final class LensEffects {
             GL20C.glUniform4f(uBright[4], sunU, sunV, aspect, SUN_CORE);
             float core = flareFade * SUN_CORE_GAIN;
             // 0.16.1 LR-4: a gold bloom core under the white-gold disc: the limb color of OH-SHINY-SUN-STUDY.md
-            // (1, 0.80, 0.50) times the sun color.
-            GL20C.glUniform4f(uBright[5], SunModel.SUN[0] * core, SunModel.SUN[1] * core * 0.80f,
-                    SunModel.SUN[2] * core * 0.50f, core > 0f ? 1f : 0f);
+            // (1, 0.80, 0.50) times the sun color. 0.17.0: the sun color alone with the golden sun off (0.15.12).
+            boolean gold = SunModel.goldenSun;
+            GL20C.glUniform4f(uBright[5], SunModel.SUN[0] * core, SunModel.SUN[1] * core * (gold ? 0.80f : 1f),
+                    SunModel.SUN[2] * core * (gold ? 0.50f : 1f), core > 0f ? 1f : 0f);
             // 0.16.1 VU-9: the light color volume on unit 15 and the screen-to-world matrix; u_Knee.w says it is bound,
             // so the shader never samples an empty unit (0.11.2).
             if (com.solarbiscuit.atmosphera.lumis.color.ColoredLight.glowAvailable()) {
@@ -371,7 +372,8 @@ public final class LensEffects {
             GL20C.glUniform4f(uComposite[3], bloom * BLOOM_GAIN, flare, 0f, 0f);
             float aspect = scene.width() / (float) Math.max(1, scene.height());
             GL20C.glUniform4f(uComposite[4], sunU, sunV, aspect, flareFade);
-            GL20C.glUniform4f(uComposite[5], SunModel.SUN[0], SunModel.SUN[1], SunModel.SUN[2], 0f);
+            // w: 1 = the golden sun's glow (0.17.0).
+            GL20C.glUniform4f(uComposite[5], SunModel.SUN[0], SunModel.SUN[1], SunModel.SUN[2], SunModel.goldenSun ? 1f : 0f);
             GL20C.glUniform4f(uComposite[6], vibrance, vignette, LumisConfig.lensVignetteSize.get().floatValue(), 0f);
             int tint = vignetteRgb();
             GL20C.glUniform4f(uComposite[7], (tint >> 16 & 255) / 255f, (tint >> 8 & 255) / 255f, (tint & 255) / 255f, 0f);
