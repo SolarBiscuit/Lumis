@@ -56,6 +56,9 @@ public final class FarShadows {
         }
         program = -1;
         fboFailed = false;
+        // 0.17.2 (B-004): rebuilt with the new program at the next build
+        valid = false;
+        builtUploads = -1;
     }
     private static int uSrc;
     private static int uWin;
@@ -216,21 +219,29 @@ public final class FarShadows {
             fboFailed = true;
             return false;
         }
-        if (program < 0) {
-            program = GlslPrograms.compile("Lumis far horizon map", GlslPrograms.FULLSCREEN_VERTEX_460,
-                    "#version 460 core" + (char) 10 + SOURCE);
-            if (program == 0) {
-                Lumis.LOGGER.error("Distant sun shadows are off: their shader did not compile (see above).");
-            } else {
-                uSrc = GL20C.glGetUniformLocation(program, "u_Src");
-                uWin = GL20C.glGetUniformLocation(program, "u_Win");
-                uSun = GL20C.glGetUniformLocation(program, "u_Sun");
-                uStep = GL20C.glGetUniformLocation(program, "u_Step");
-            }
-        }
+        ensureProgram();
         builtUploads = -1;
         valid = false;
         return true;
+    }
+
+    /** Compiles the program when there is none (-1); a failed compile (0) is not tried again until a shader reload. */
+    private static void ensureProgram() {
+        if (program >= 0) {
+            return;
+        }
+        program = GlslPrograms.compile("Lumis far horizon map", GlslPrograms.FULLSCREEN_VERTEX_460,
+                "#version 460 core" + (char) 10 + SOURCE);
+        if (program == 0) {
+            Lumis.LOGGER.error("Distant sun shadows are off: their shader did not compile (see above).");
+            return;
+        }
+        uSrc = GL20C.glGetUniformLocation(program, "u_Src");
+        uWin = GL20C.glGetUniformLocation(program, "u_Win");
+        uSun = GL20C.glGetUniformLocation(program, "u_Sun");
+        uStep = GL20C.glGetUniformLocation(program, "u_Step");
+        valid = false;
+        builtUploads = -1;
     }
 
     /**
@@ -238,6 +249,9 @@ public final class FarShadows {
      * (rate-limited).
      */
     private static void build(float sunX, float sunY, float sunZ, long now) {
+        // 0.17.2 (B-004): compiled here too. A shader reload frees the program, and allocate() does not run again
+        // while the feature keeps running, so distant shadows stayed off until a restart.
+        ensureProgram();
         int heights = LodTerrain.texture();
         long uploads = LodTerrain.uploads();
         int centreX = LodTerrain.uploadedCentreCellX();

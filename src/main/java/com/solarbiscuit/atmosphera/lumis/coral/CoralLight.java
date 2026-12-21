@@ -40,7 +40,6 @@ import net.minecraftforge.network.simple.SimpleChannel;
 import net.minecraftforge.server.ServerLifecycleHooks;
 
 import java.nio.file.Files;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -48,7 +47,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.Supplier;
 
 /**
@@ -94,12 +92,25 @@ public final class CoralLight {
     /** Client side: called after the applied levels changed (the light colour restarts). Null on a dedicated server. */
     private static volatile Runnable onChange;
 
-    private record Pending(ServerLevel level, long chunk, int tries) {
+    /**
+     * 0.17.2 (deep-dive B-001): one level's chunks waiting for their light check, each once, in arrival order, with the
+     * number of ticks each has waited for its chunk to finish loading. Before, every load added an entry (a chunk loaded
+     * twice was checked twice), nothing capped the queue, and a level's entries stayed after it unloaded.
+     */
+    private static final class Waiting {
+        final it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet chunks = new it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet();
+        final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap tries = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
     }
 
-    /** Chunk loads (any thread) waiting for their light check on the server thread. */
-    private static final ConcurrentLinkedQueue<Pending> PENDING = new ConcurrentLinkedQueue<>();
+    /** Chunk loads (any thread) waiting for their light check on the server thread, by level. Guarded by itself. */
+    private static final java.util.Map<ServerLevel, Waiting> PENDING = new java.util.IdentityHashMap<>();
+    /** At most this many chunks wait per level; past it a load is not checked (one warning per run). */
+    private static final int MAX_WAITING = 65536;
+    private static boolean warnedFull;
     private static final int CHUNKS_PER_TICK = 16;
+    private static final ServerLevel[] BATCH_LEVEL = new ServerLevel[CHUNKS_PER_TICK];
+    private static final long[] BATCH_CHUNK = new long[CHUNKS_PER_TICK];
+    private static final int[] BATCH_TRIES = new int[CHUNKS_PER_TICK];
     /** Ticks a chunk may stay not yet fully loaded before its check is dropped. */
     private static final int MAX_TRIES = 200;
     private static int relitThisRun;
@@ -141,6 +152,7 @@ public final class CoralLight {
         MinecraftForge.EVENT_BUS.addListener(CoralLight::onTags);
         MinecraftForge.EVENT_BUS.addListener(CoralLight::onLogin);
         MinecraftForge.EVENT_BUS.addListener(CoralLight::onChunkLoad);
+        MinecraftForge.EVENT_BUS.addListener(CoralLight::onLevelUnload);
         MinecraftForge.EVENT_BUS.addListener(CoralLight::onServerTick);
         MinecraftForge.EVENT_BUS.addListener(CoralLight::onServerStopped);
     }
@@ -258,7 +270,10 @@ public final class CoralLight {
     }
 
     private static void onServerStopped(ServerStoppedEvent event) {
-        PENDING.clear();
+        synchronized (PENDING) {
+            PENDING.clear();
+            warnedFull = false;
+        }
         targets = Set.of();
         apply(Map.of());
         relitThisRun = 0;
@@ -266,38 +281,78 @@ public final class CoralLight {
 
     private static void onChunkLoad(ChunkEvent.Load event) {
         if (event.getLevel() instanceof ServerLevel level && !event.isNewChunk() && !targets.isEmpty()) {
-            PENDING.add(new Pending(level, event.getChunk().getPos().toLong(), 0));
+            long chunk = event.getChunk().getPos().toLong();
+            synchronized (PENDING) {
+                Waiting waiting = PENDING.computeIfAbsent(level, l -> new Waiting());
+                if (waiting.chunks.size() < MAX_WAITING) {
+                    waiting.chunks.add(chunk);
+                } else if (!warnedFull) {
+                    warnedFull = true;
+                    Lumis.LOGGER.warn("Coral light: more than {} chunks of {} wait for their light check; later ones are "
+                            + "not checked.", MAX_WAITING, level.dimension().location());
+                }
+            }
         }
     }
 
-    private static final List<Pending> RETRY = new ArrayList<>();
+    /** 0.17.2 (B-001): an unloaded level's waiting chunks go with it (they held the ServerLevel). */
+    private static void onLevelUnload(net.minecraftforge.event.level.LevelEvent.Unload event) {
+        if (event.getLevel() instanceof ServerLevel level) {
+            synchronized (PENDING) {
+                PENDING.remove(level);
+            }
+        }
+    }
 
     /** Server thread: re-checks the light of coral in chunks loaded from disk (light saved by another setting). */
     private static void onServerTick(TickEvent.ServerTickEvent event) {
-        if (event.phase != TickEvent.Phase.END || PENDING.isEmpty()) {
+        if (event.phase != TickEvent.Phase.END) {
             return;
+        }
+        // Up to 16 chunks are taken out under the lock and checked outside it (chunk loads add from other threads).
+        int taken = 0;
+        synchronized (PENDING) {
+            if (PENDING.isEmpty()) {
+                return;
+            }
+            var levels = PENDING.entrySet().iterator();
+            while (levels.hasNext() && taken < CHUNKS_PER_TICK) {
+                var entry = levels.next();
+                Waiting waiting = entry.getValue();
+                while (!waiting.chunks.isEmpty() && taken < CHUNKS_PER_TICK) {
+                    long chunk = waiting.chunks.removeFirstLong();
+                    BATCH_LEVEL[taken] = entry.getKey();
+                    BATCH_CHUNK[taken] = chunk;
+                    BATCH_TRIES[taken] = waiting.tries.remove(chunk);
+                    taken++;
+                }
+                if (waiting.chunks.isEmpty()) {
+                    levels.remove();
+                }
+            }
         }
         Set<Block> blocks = targets;
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
         int relit = 0;
-        for (int n = 0; n < CHUNKS_PER_TICK; n++) {
-            Pending p = PENDING.poll();
-            if (p == null) {
-                break;
-            }
-            int cx = ChunkPos.getX(p.chunk());
-            int cz = ChunkPos.getZ(p.chunk());
-            LevelChunk chunk = p.level().getChunkSource().getChunkNow(cx, cz);
+        for (int n = 0; n < taken; n++) {
+            ServerLevel level = BATCH_LEVEL[n];
+            BATCH_LEVEL[n] = null;
+            long packed = BATCH_CHUNK[n];
+            LevelChunk chunk = level.getChunkSource().getChunkNow(ChunkPos.getX(packed), ChunkPos.getZ(packed));
             if (chunk == null) {
-                if (p.tries() < MAX_TRIES) {
-                    RETRY.add(new Pending(p.level(), p.chunk(), p.tries() + 1));
+                int tries = BATCH_TRIES[n] + 1;
+                if (tries <= MAX_TRIES) {
+                    synchronized (PENDING) {
+                        Waiting waiting = PENDING.computeIfAbsent(level, l -> new Waiting());
+                        if (waiting.chunks.add(packed)) {
+                            waiting.tries.put(packed, tries);
+                        }
+                    }
                 }
                 continue;
             }
-            relit += check(p.level(), chunk, blocks, pos);
+            relit += check(level, chunk, blocks, pos);
         }
-        PENDING.addAll(RETRY);
-        RETRY.clear();
         if (relit > 0 && relitThisRun == 0) {
             Lumis.LOGGER.info("Coral light: updating the light of coral in chunks saved with another coral setting.");
         }

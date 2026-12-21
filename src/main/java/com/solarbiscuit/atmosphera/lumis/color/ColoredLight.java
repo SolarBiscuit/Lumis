@@ -451,9 +451,10 @@ public final class ColoredLight {
         float darkStrength = cfgDark;
         // 0.14.0 (TA-17b): clamped here too (k reaches 1.5 at full strength; the colour clamps hid it before).
         float dim = Math.max(0f, 1f - Math.min(1f, darkW / accW) * darkStrength * k);
-        float r = (1f + (TINT[0] / l - 1f) * k) * dim;
-        float g = (1f + (TINT[1] / l - 1f) * k) * dim;
-        float b = (1f + (TINT[2] / l - 1f) * k) * dim;
+        // 0.17.2 (A-001): never below 0 (k reaches 1.5, so a channel under a third of the light went negative)
+        float r = Math.max(0f, 1f + (TINT[0] / l - 1f) * k) * dim;
+        float g = Math.max(0f, 1f + (TINT[1] / l - 1f) * k) * dim;
+        float b = Math.max(0f, 1f + (TINT[2] / l - 1f) * k) * dim;
         if (Math.abs(r - 1f) + Math.abs(g - 1f) + Math.abs(b - 1f) < 0.03f) {
             return false;
         }

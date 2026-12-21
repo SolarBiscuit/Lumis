@@ -52,8 +52,10 @@ public final class ShadowGlsl {
                     }
             #endif
                 }
-                nearW = clamp(edge / lumis_ShadowMix.y, 0.0, 1.0) * lumis_ShadowMix.x;
-                return mix(1.0, vis, nearW);
+                // 0.17.2 (B-003): nearW is the near window's coverage only; the strength scales the shadow itself.
+                // With the strength in nearW, below 100 % the far map was mixed in next to the player as well.
+                nearW = clamp(edge / lumis_ShadowMix.y, 0.0, 1.0);
+                return mix(1.0, vis, nearW * lumis_ShadowMix.x);
             }
 
             float lumis_visPoint(vec3 q) {

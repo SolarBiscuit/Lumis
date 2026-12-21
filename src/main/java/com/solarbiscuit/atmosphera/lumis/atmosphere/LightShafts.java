@@ -451,21 +451,22 @@ public final class LightShafts {
                 GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, HorizonMap.texture());
                 Program p = march;
                 GlCalls.useProgram(p.id());
-                // 0.12.0: the occupancy volume on unit 8 (3D; 0 while off, and lumis_OccCam.w is 0 then).
-                GL13C.glActiveTexture(GL13C.GL_TEXTURE8);
+                // 0.12.0: the occupancy volume (3D; 0 while off, and lumis_OccCam.w is 0 then). 0.17.2: on post unit
+                // 34, not 8 (deep-dive A-003: vanilla tracks 0..11, LOD textures use 8..15).
+                GL13C.glActiveTexture(com.solarbiscuit.atmosphera.lib.gpu.PostUnits.texture(U_OCC));
                 GlCalls.bindTexture(GL12C.GL_TEXTURE_3D, com.solarbiscuit.atmosphera.lumis.shadow.OccupancyVolume.texture());
                 occBound = true;
-                // 0.15.0: the stained glass tints on unit 6 (3D; 0 while none is seen, and then never read).
+                // 0.15.0: the stained glass tints (3D; 0 while none is seen, and then never read). 0.17.2: post unit 32.
                 if (marchGlass) {
-                    GL13C.glActiveTexture(GL13C.GL_TEXTURE6);
+                    GL13C.glActiveTexture(com.solarbiscuit.atmosphera.lib.gpu.PostUnits.texture(U_TINT));
                     GlCalls.bindTexture(GL12C.GL_TEXTURE_3D,
                             com.solarbiscuit.atmosphera.lumis.shadow.OccupancyVolume.tintTexture());
                     tintBound = true;
                 }
-                // 0.13.1: the highest caster (L2) and the low-resolution depth on unit 7 (L4).
+                // 0.13.1: the highest caster (L2) and the low-resolution depth (L4; 0.17.2: post unit 33, was 7).
                 float maxTop = com.solarbiscuit.atmosphera.lib.world.ColumnField.maxTop();
                 GL20C.glUniform4f(p.u()[20], (float) (maxTop - ctx.camera().y), maxTop > -1e8f ? 1f : 0f, 0f, 0f);
-                GL13C.glActiveTexture(GL13C.GL_TEXTURE7);
+                GL13C.glActiveTexture(com.solarbiscuit.atmosphera.lib.gpu.PostUnits.texture(U_LOW_DEPTH));
                 GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, lowDepth.texture());
                 lowBound = true;
                 GL20C.glUniformMatrix4fv(p.u()[2], false, invViewProj);
@@ -532,8 +533,8 @@ public final class LightShafts {
                     GL20C.glUniform4fv(p.u()[17], waves);
                     GL20C.glUniform4f(p.u()[18], WATER_HAZE, WATER_BEAMS, WATER_GAIN, 0f);
                 }
-                // 0.8.1: darkness of dark light on unit 11 (3D target; Minecraft binds only 2D textures there).
-                GL13C.glActiveTexture(GL13C.GL_TEXTURE11);
+                // 0.8.1: darkness of dark light (3D). 0.17.2: post unit 35, was 11.
+                GL13C.glActiveTexture(com.solarbiscuit.atmosphera.lib.gpu.PostUnits.texture(U_DIM));
                 GlCalls.bindTexture(GL12C.GL_TEXTURE_3D, glowOn ? ColoredLight.glowDimTexture() : 0);
                 dimBound = true;
                 GL13C.glActiveTexture(GL13C.GL_TEXTURE15);
@@ -628,7 +629,7 @@ public final class LightShafts {
                 GlCalls.useProgram(p.id());
                 GL20C.glUniformMatrix4fv(p.u()[3], false, invViewProj);
                 GL20C.glUniform4i(p.u()[4], divisor, history.valid() ? 1 : 0, 0, 0);
-                GL13C.glActiveTexture(GL13C.GL_TEXTURE11);
+                GL13C.glActiveTexture(com.solarbiscuit.atmosphera.lib.gpu.PostUnits.texture(U_LOW_DEPTH));
                 GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, lowDepth.texture());
                 resolveLowBound = true;
                 ctx.bindReproject(resolveReproject, stack);
@@ -682,27 +683,27 @@ public final class LightShafts {
             }
             if (lowBound) {
                 lowBound = false;
-                GL13C.glActiveTexture(GL13C.GL_TEXTURE7);
+                GL13C.glActiveTexture(com.solarbiscuit.atmosphera.lib.gpu.PostUnits.texture(U_LOW_DEPTH));
                 GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, 0);
             }
             if (resolveLowBound) {
                 resolveLowBound = false;
-                GL13C.glActiveTexture(GL13C.GL_TEXTURE11);
+                GL13C.glActiveTexture(com.solarbiscuit.atmosphera.lib.gpu.PostUnits.texture(U_LOW_DEPTH));
                 GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, 0);
             }
             if (occBound) {
                 occBound = false;
-                GL13C.glActiveTexture(GL13C.GL_TEXTURE8);
+                GL13C.glActiveTexture(com.solarbiscuit.atmosphera.lib.gpu.PostUnits.texture(U_OCC));
                 GlCalls.bindTexture(GL12C.GL_TEXTURE_3D, 0);
             }
             if (tintBound) {
                 tintBound = false;
-                GL13C.glActiveTexture(GL13C.GL_TEXTURE6);
+                GL13C.glActiveTexture(com.solarbiscuit.atmosphera.lib.gpu.PostUnits.texture(U_TINT));
                 GlCalls.bindTexture(GL12C.GL_TEXTURE_3D, 0);
             }
             if (dimBound) {
                 dimBound = false;
-                GL13C.glActiveTexture(GL13C.GL_TEXTURE11);
+                GL13C.glActiveTexture(com.solarbiscuit.atmosphera.lib.gpu.PostUnits.texture(U_DIM));
                 GlCalls.bindTexture(GL12C.GL_TEXTURE_3D, 0);
             }
             if (columnBound) {
@@ -723,6 +724,15 @@ public final class LightShafts {
             saved.restore();
         }
     }
+
+    /**
+     * 0.17.2 (deep-dive A-003, family A1): the lib's post-pass slots (units 32..47) for what used units 6, 7, 8 and 11,
+     * which vanilla's GlStateManager tracks.
+     */
+    private static final int U_TINT = 0;
+    private static final int U_LOW_DEPTH = 1;
+    private static final int U_OCC = 2;
+    private static final int U_DIM = 3;
 
     private static boolean compile() {
         String header = GlslPrograms.header460();
@@ -756,8 +766,9 @@ public final class LightShafts {
         }
         // 0.13.8: the texture units never change, so they are set once here (they were set every frame). GL 4.1
         // program uniforms (the feature needs 4.6), so the current program is left alone.
-        units(march, 0, 12, 1, 13, 11, 14, 15, 15, 16, 11, 19, 8, 21, 7, 22, 6);
-        units(resolve, 0, 13, 1, 14, 2, 12, 5, 11);
+        units(march, 0, 12, 1, 13, 11, 14, 15, 15, 16, com.solarbiscuit.atmosphera.lib.gpu.PostUnits.unit(U_DIM), 19, com.solarbiscuit.atmosphera.lib.gpu.PostUnits.unit(U_OCC),
+                21, com.solarbiscuit.atmosphera.lib.gpu.PostUnits.unit(U_LOW_DEPTH), 22, com.solarbiscuit.atmosphera.lib.gpu.PostUnits.unit(U_TINT));
+        units(resolve, 0, 13, 1, 14, 2, 12, 5, com.solarbiscuit.atmosphera.lib.gpu.PostUnits.unit(U_LOW_DEPTH));
         units(composite, 0, 13, 1, 12, 4, 14, 6, 15);
         units(depthDown, 0, 12);
         return true;

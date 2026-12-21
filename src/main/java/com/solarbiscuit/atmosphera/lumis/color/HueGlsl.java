@@ -157,7 +157,8 @@ final class HueGlsl {
                 {
                     if (lumis_vBlockShare > 0.01 && lumis_HueMix.z > 0.0) {
                         vec4 lumisT = lumis_lightTintFar(lumis_Hue, lumis_HueFarTex, v_AtmosRelPos + atmos_FaceNormal * 0.5);
-                        diffuseColor.rgb *= mix(vec3(1.0), lumisT.rgb, lumis_vBlockShare * lumis_HueMix.z * lumisT.a);
+                        // 0.17.2 (A-001): the weight reaches 1.5 at 150 % strength, which pushed a weak channel below 0
+                        diffuseColor.rgb *= max(mix(vec3(1.0), lumisT.rgb, lumis_vBlockShare * lumis_HueMix.z * lumisT.a), vec3(0.0));
                     }
                 }
             """;
@@ -193,7 +194,7 @@ final class HueGlsl {
                         #else
                             float lumisShare = clamp(f.block / max(f.block + f.sky * (atmos_SunDir.w * 0.95 + 0.05), 0.0001), 0.0, 1.0);
                         #endif
-                            f.colour.rgb *= mix(vec3(1.0), lumisT.rgb, lumisShare * lumis_HueMix.z * lumisT.a);
+                            f.colour.rgb *= max(mix(vec3(1.0), lumisT.rgb, lumisShare * lumis_HueMix.z * lumisT.a), vec3(0.0));
                         }
                     }
                 }
