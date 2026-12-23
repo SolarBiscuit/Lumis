@@ -11,6 +11,7 @@ import com.solarbiscuit.atmosphera.lib.gpu.GlslPrograms;
 import com.solarbiscuit.atmosphera.lib.gpu.GpuTimers;
 import com.solarbiscuit.atmosphera.lib.gpu.PostPasses;
 import com.solarbiscuit.atmosphera.lib.gpu.RenderTargets;
+import com.solarbiscuit.atmosphera.lib.world.SkySource;
 import com.solarbiscuit.atmosphera.lumis.Lumis;
 import com.solarbiscuit.atmosphera.lumis.LumisConfig;
 import com.solarbiscuit.atmosphera.lumis.atmosphere.SkyCover;
@@ -47,11 +48,13 @@ public final class LensEffects {
     private static final float KNEE = 0.12f;
     /** Composite gain on the summed chain (tuned in tools/Lumis/scenes/lumis_color_scene.txt at night, 0.8.3). */
     private static final float BLOOM_GAIN = 1.5f;
-    /** Sun core in the bright pass: radius (fraction of the screen height) and gain. */
+    /** Sun core in the bright pass: radius (fraction of the screen height, for a sun of 100%) and gain. */
     private static final float SUN_CORE = 0.035f;
     private static final float SUN_CORE_GAIN = 0.6f;
-    /** Disc around the sun whose open-sky share gives its visibility (fraction of the screen height). */
+    /** Disc around the sun whose open-sky share gives its visibility (fraction of the screen height, for a sun of 100%). */
     private static final float SUN_DISC = 0.02f;
+    /** The angular radius (radians) of a sky mod's sun at 100%: Atmosphera's 0.75 degrees, the lib's value for an unknown one. */
+    private static final float SKY_SUN = (float) Math.toRadians(0.75);
 
     private static final RenderTargets.Target[] CHAIN = new RenderTargets.Target[LEVELS];
     private static RenderTargets.Target sunVis;
@@ -189,6 +192,15 @@ public final class LensEffects {
         return SunModel.sunHeight > 0f && SunModel.strength > 0.01f;
     }
 
+    /**
+     * 0.18.5 (CN-X-3): how large the sky mod draws its sun against 100%, for the bloom's sun core and the disc its
+     * visibility is measured in. The core covers the sun, so with a fixed size "Sun size" changed only the reflection.
+     * 1 for vanilla's sun, whose core keeps the size it always had, and for a sky mod that reports no size.
+     */
+    static float sunScale(boolean skyMod, float radius) {
+        return skyMod ? radius / SKY_SUN : 1f;
+    }
+
     private static void prepare(PostPasses.Context ctx) {
         prepared = false;
         Minecraft mc = Minecraft.getInstance();
@@ -223,6 +235,7 @@ public final class LensEffects {
             }
         }
         float aspect = scene.width() / (float) Math.max(1, scene.height());
+        float sunScale = sunScale(SkySource.active(), SkySource.sunRadius());
 
         if (sunVis == null) {
             sunVis = RenderTargets.create("Lumis lens sun", 1 << 16, GL30C.GL_R16F, false);
@@ -251,7 +264,7 @@ public final class LensEffects {
             if (flareFade > 0f) {
                 sunVis.bindWrite();
                 GlCalls.useProgram(sunVisProgram);
-                GL20C.glUniform4f(uSunVis[1], sunU, sunV, aspect, SUN_DISC);
+                GL20C.glUniform4f(uSunVis[1], sunU, sunV, aspect, SUN_DISC * sunScale);
                 GlslPrograms.drawFullscreen();
             }
             if (bloom <= 0f) {
@@ -273,13 +286,13 @@ public final class LensEffects {
             GL20C.glUniform4f(uBright[3], lerp(LumisConfig.lensBloomNightThreshold.get().floatValue(),
                     LumisConfig.lensBloomThreshold.get().floatValue(), day), KNEE, 1f,
                     com.solarbiscuit.atmosphera.lumis.color.ColoredLight.glowAvailable() ? 1f : 0f);
-            GL20C.glUniform4f(uBright[4], sunU, sunV, aspect, SUN_CORE);
+            GL20C.glUniform4f(uBright[4], sunU, sunV, aspect, SUN_CORE * sunScale);
             float core = flareFade * SUN_CORE_GAIN;
             // 0.16.1 LR-4: a gold bloom core under the white-gold disc: the limb color of OH-SHINY-SUN-STUDY.md
             // (1, 0.80, 0.50) times the sun color. 0.17.0: the sun color alone with the golden sun off (0.15.12).
             boolean gold = SunModel.goldenSun;
             GL20C.glUniform4f(uBright[5], SunModel.SUN[0] * core, SunModel.SUN[1] * core * (gold ? 0.80f : 1f),
-                    SunModel.SUN[2] * core * (gold ? 0.50f : 1f), core > 0f ? 1f : 0f);
+                    SunModel.SUN[2] * core * (gold ? 0.50f : 1f), core > 0f ? SUN_CORE * Math.min(1f, sunScale) : 0f);
             // 0.16.1 VU-9: the light color volume on unit 15 and the screen-to-world matrix; u_Knee.w says it is bound,
             // so the shader never samples an empty unit (0.11.2).
             if (com.solarbiscuit.atmosphera.lumis.color.ColoredLight.glowAvailable()) {

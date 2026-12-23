@@ -44,7 +44,7 @@ final class LensGlsl {
             uniform sampler3D u_Hue;      // 0.16.1 VU-9: the light color volume (unit 15)
             uniform vec4 u_Knee;    // x: threshold, y: knee, z: gain, w: 1 = the light color volume is bound (u_Hue)
             uniform vec4 u_Sun;     // xy: sun position (0..1 screen), z: width / height, w: core radius (fraction of the height)
-            uniform vec4 u_SunCol;  // rgb: sun core colour with its strength (0 = none)
+            uniform vec4 u_SunCol;  // rgb: sun core colour with its strength, w: its radius over terrain (0 = no core)
             uniform mat4 u_InvViewProj; // 0.16.1 VU-9: screen to camera-relative position
             out vec4 o_Out;
 
@@ -94,7 +94,10 @@ final class LensGlsl {
                 if (u_SunCol.a > 0.0) {
                     vec2 d = (uv - u_Sun.xy) * vec2(u_Sun.z, 1.0);
                     float vis = texelFetch(u_SunVis, ivec2(0), 0).r;
-                    bright += u_SunCol.rgb * (vis * exp(-dot(d, d) / (u_Sun.w * u_Sun.w)));
+                    // 0.18.5 (CN-X-3): a sun larger than 100% grows on open sky only; over terrain the core keeps the radius of
+                    // 100%, or the sun would stand in front of the hill it sets behind.
+                    float radius = u_Sun.w + (u_SunCol.a - u_Sun.w) * world;
+                    bright += u_SunCol.rgb * (vis * exp(-dot(d, d) / (radius * radius)));
                 }
                 o_Out = vec4(bright, 1.0);
             }
