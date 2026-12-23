@@ -31,9 +31,14 @@ public final class LightmapGrader {
     /** Vanilla's lightmap colour at block level 10, about the middle of a torch's reach. */
     private static final float[] VANILLA_WARM = {1f, 0.82f, 0.55f};
     private static long signature = Long.MIN_VALUE;
-    /** Last grading, and since when the grading has been expected (feature active, game running). */
+    /** Last grading, and since when the grading is missing (feature active, game running; moved on by long frames). */
     private static long gradedAt;
     private static long expectedSince;
+    /** When {@link #watchSkipped} last looked (the frame before this one). */
+    private static long watchedAt;
+    /** The most one frame counts as play without a grading, and how much of it means another mod replaces the update. */
+    private static final long FRAME_NANOS = 100_000_000L;
+    private static final long MISSING_NANOS = 3_000_000_000L;
     private static boolean warnedSkipped;
     /** Luminance of every graded pixel (s * 16 + b), for {@link #shadowedSky}. */
     private static final float[] GRADED = new float[256];
@@ -186,21 +191,36 @@ public final class LightmapGrader {
     }
 
     /**
-     * Vanilla updates the lightmap every tick, so with the feature active and the game running, three seconds without
-     * a grading mean another mod replaces the update (Polytone's custom lightmaps cancel it at HEAD). Logged once.
+     * Vanilla updates the lightmap every tick, so with the feature active and the game running, three seconds of play
+     * without a grading mean another mod replaces the update (Polytone's custom lightmaps cancel it at HEAD). Logged once.
+     * 0.18.6 (CN-LUM-1): of play, not of the clock: the first frame in a world grades, then compiles shaders for 3 s and more.
      */
     private static void watchSkipped(Minecraft mc) {
         long now = System.nanoTime();
         if (!LightFeatures.lightmap.isActive() || mc.isPaused() || expectedSince == 0L) {
             expectedSince = now;
+            watchedAt = now;
             return;
         }
-        if (!warnedSkipped && now - Math.max(gradedAt, expectedSince) > 3_000_000_000L) {
+        expectedSince = missingSince(expectedSince, watchedAt, gradedAt, now);
+        watchedAt = now;
+        if (!warnedSkipped && now - expectedSince > MISSING_NANOS) {
             warnedSkipped = true;
             Lumis.LOGGER.warn("Light colour is on, but the lightmap has not been graded for 3 s: another mod replaces "
                     + "vanilla's lightmap update{}. Its lightmap is used as it is; terrain sun shading still works.",
                     AtmosCompat.isLoaded("polytone") ? " (Polytone is installed: a resource pack with a custom lightmap)" : "");
         }
+    }
+
+    /**
+     * Since when the grading is missing, as of this frame: since now when there was one after the last look, and otherwise
+     * as before, moved on by what the last frame took beyond {@link #FRAME_NANOS}. All times are System.nanoTime().
+     */
+    static long missingSince(long since, long lastLook, long graded, long now) {
+        if (graded != 0L && graded - lastLook >= 0L) {
+            return now;
+        }
+        return since + Math.max(0L, now - lastLook - FRAME_NANOS);
     }
 
     private static float lum(int abgr) {
