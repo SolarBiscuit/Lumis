@@ -176,8 +176,8 @@ public final class HorizonMap {
         float elev = (float) Math.atan2(sunY, horizontal);
         float dx = horizontal > 1e-4f ? sunX / horizontal : 1f;
         float dz = horizontal > 1e-4f ? sunZ / horizontal : 0f;
-        int cx = ColumnField.centreChunkX() << 4;
-        int cz = ColumnField.centreChunkZ() << 4;
+        int cx = ColumnField.centerChunkX() << 4;
+        int cz = ColumnField.centerChunkZ() << 4;
         // sunY / horizontal, not tan(atan2(...)): at noon the float angle rounds past pi/2 and tan() turns negative.
         float tanElevation = Math.max(1e-3f, Math.min(1e4f, sunY / Math.max(horizontal, 1e-4f)));
         tanNow = tanElevation;

@@ -260,8 +260,8 @@ public final class FarShadows {
         ensureProgram();
         int heights = LodTerrain.texture();
         long uploads = LodTerrain.uploads();
-        int centreX = LodTerrain.uploadedCentreCellX();
-        int centreZ = LodTerrain.uploadedCentreCellZ();
+        int centreX = LodTerrain.uploadedCenterCellX();
+        int centreZ = LodTerrain.uploadedCenterCellZ();
         if (program <= 0 || texA == 0 || heights == 0 || uploads == 0 || centreX == Integer.MIN_VALUE) {
             return;
         }
