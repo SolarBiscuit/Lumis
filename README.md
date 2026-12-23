@@ -18,22 +18,24 @@ Lumis is the light mod of the [Atmosphera](https://github.com/SolarBiscuit/Atmos
 - **Held and dropped lights.** Lantern and torch color follows the player's hands and dropped items, through CheapLighting's dynamic light sources.
 - **Tinted entities and particles.** Mobs, armor and first-person arms take the color of the light they stand in, on Embeddium's fast vertex path, and particles are tinted from the same data.
 - **Coral light.** Living coral gives light in its own color. It changes light levels, so the server decides it: it needs Lumis on the server, and mobs that need darkness spawn less near coral. Settings are in `config/Atmosphera/lumis-common.toml`.
+- **Glowing ores.** The colored specks of ores, vanilla and modded, glow softly in the dark. They give no light, so mobs spawn as before.
 - **Resource-pack colors.** `assets/lumis/light_colors/*.json` overrides the built-in color rules, and a dump command shows where each color came from.
 
 ### Sun and shadows
 
 - **Sun-directed shading.** Terrain, entities and distant LODs are shaded by their angle to the sun, and by the moon at night.
 - **Heightfield sun shadows.** A horizon map gives soft, accurate shadows from terrain, trees and buildings, plus entity shadows. It rebuilds only when the sun, the window or the terrain changes.
-- **LOD shadows.** A coarse second cascade extends the shadows over NeoVoxy LODs.
+- **LOD shadows.** A coarse second cascade extends the shadows over NeoVoxy and Distant Horizons LODs (not on LOW).
 - **The sun you see.** Shadows, shafts and glints follow the sun a skybox actually draws (Nuit Forged), not only the vanilla sun angle.
-- **Sun through windows.** A one-bit-per-block occupancy volume lets beams pass through windows and roof gaps (HIGH quality).
-- **Leaf dapple and stained-glass tint.** Moving sun flecks under canopies, and beams and shadows that take the color of stained glass.
+- **Sun through windows.** A one-bit-per-block occupancy volume lets sunlight and beams pass through windows and roof gaps within about 32 blocks.
+- **Leaf dapple.** Moving sun flecks under canopies.
+- **Stained-glass tint** (experimental, off by default). Sunlight and beams take the color of stained glass.
 
 ### Light shafts and mist
 
 - **Volumetric light shafts.** An energy-conserving march with a two-lobe phase function, so the step count never changes the brightness, and a warm-to-cool height grade.
 - **Temporal reprojection.** Half the steps per frame, blended with reprojected history that is clamped against ghosting, for the quality of a full march at a lower cost.
-- **Colored mist.** Lantern and portal glow lights the air and stops at walls. An optional sky cookie gives faint beams over open land.
+- **Colored mist.** Lantern and portal glow lights the air and stops at walls.
 - **Underwater shafts.** Beams in water with the water's density and absorption color, modulated by Torrente's caustics.
 - **Mist in rain.** Rain thickens the mist, from not at all to four times (0-150 %, default 50 %: twice); with Stratos a drizzle adds less than a downpour.
 - **Fog hand-over.** Mist and a two-layer fog tail continue over LODs as one fog.
@@ -42,13 +44,13 @@ Lumis is the light mod of the [Atmosphera](https://github.com/SolarBiscuit/Atmos
 
 ### Quality and compatibility
 
-- **Four quality levels,** POTATO, LOW, MEDIUM and HIGH, with live options that need no restart.
+- **Three quality levels,** LOW, MEDIUM and HIGH, for shadows, shafts and colored light, with live options that need no restart.
 - **Shaderpack aware.** With a shaderpack that provides a capability, Lumis turns that capability off and logs why.
-- **Compatibility.** NeoVoxy LODs and Distant Horizons depth are read through reflection, and nothing is added to chunk meshing.
+- **Compatibility.** NeoVoxy LODs and Distant Horizons depth are read through reflection. Chunk meshing only gains one marker bit, for glowing ores.
 
 ## Performance
 
-Lumis is built to a budget: **at most 0.15 ms of GPU time at 1440p on the MEDIUM level** (the whole suite is budgeted at 0.6 ms), at most 0.1 ms of render-thread CPU per frame, and nothing added to meshing.
+Lumis is built to a budget: **at most 0.15 ms of GPU time at 1440p on the MEDIUM level** (the whole suite is budgeted at 0.6 ms), and at most 0.1 ms of render-thread CPU per frame. On the older NVIDIA RTX 2080 Ti, Lumis 0.17.0 took 0.32 to 0.43 ms at that level.
 
 <p align="center">
   <img src="docs/img/lumis-cost.png" alt="Measured cost of Lumis features against the 0.15 ms budget" width="90%">
@@ -65,7 +67,7 @@ The figures below are the project's own measurements, taken with the in-repo sce
 | **Sync**, GL state queries | none for color, far-volume and heightfield uploads or LOD unit binds |
 | **CPU**, render thread | about 0.3 % of samples for all of Lumis over a session (loading, noon, moving sun) |
 | **Allocation**, steady state, 103 s | 116.7 MB → 42.4 MB (−64 %); 615 MB of Collections of Optimizations callback objects through Lumis's scans → 0 |
-| **VRAM**, MEDIUM shadows | about 4.5 MB |
+| **VRAM**, sun shadows | LOW 1.5 MB, MEDIUM 6 MB, HIGH 24 MB |
 
 Frame rate between separate runs swings far more than these costs, which is why every figure here is a same-session reading.
 
