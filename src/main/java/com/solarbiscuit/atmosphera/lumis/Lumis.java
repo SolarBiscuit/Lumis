@@ -39,9 +39,8 @@ public final class Lumis {
         com.solarbiscuit.atmosphera.lumis.coral.CoralLight.setOnChange(com.solarbiscuit.atmosphera.lumis.color.ColoredLight::recolour);
         MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.client.event.ClientPlayerNetworkEvent.LoggingOut e) ->
                 com.solarbiscuit.atmosphera.lumis.coral.CoralLight.clientLeft());
-        // 0.13.5: the level being left and the LOD rebuild stamp (IT-6, IT-7).
-        com.solarbiscuit.atmosphera.lumis.util.LodRebuilds.register();
         LightFeatures.register();
+        com.solarbiscuit.atmosphera.lib.client.AtmosClient.onLeaveLevel(LightmapGrader::leaveLevel);
         SunShadows.register();
         com.solarbiscuit.atmosphera.lumis.shadow.OccupancyVolume.register();
         com.solarbiscuit.atmosphera.lumis.glow.OreGlow.register();
@@ -87,6 +86,7 @@ public final class Lumis {
         }
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null) {
+            com.solarbiscuit.atmosphera.lumis.color.ColoredLight.idle();
             return;
         }
         SunModel.update(mc.level, event.renderTickTime);

@@ -431,12 +431,12 @@ final class HueVolume {
                     // allocateDim and stopped the game on the first black lantern).
                     if (uploaded == 0) {
                         beginUnpack();
-                        uploaded++;
                     }
                     if (dimTexture == 0) {
                         allocateDim();
                     }
                     uploadDimSlot(slot, dark ? job.outDim : null);
+                    uploaded++; // 0.18.1 (AP-10): counts towards the budget (was free after a color upload)
                     dimNonZero[slot] = dark;
                     if (dark) {
                         byte[] old = cpuDim[slot];
@@ -763,6 +763,8 @@ final class HueVolume {
         finish(job, s, anyDark);
     }
 
+    private static volatile boolean warnedQueue;
+
     /** One flood per light (the path since 0.5.3); returns whether a dark light reached the section. */
     private static boolean floodEach(Job job, Scratch s) {
         byte[] actual = s.actual;
@@ -825,6 +827,10 @@ final class HueVolume {
                     level[n] = (byte) nl;
                     if (tail - head < queue.length) {
                         queue[tail++ & mask] = n;
+                    } else if (!warnedQueue) {
+                        // 0.18.0 (A-017): the light stops short here; it was dropped without a word.
+                        warnedQueue = true;
+                        Lumis.LOGGER.warn("Light color: a flood queue ran full; a light's color ends early somewhere (logged once).");
                     }
                 }
             }

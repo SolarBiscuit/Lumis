@@ -135,7 +135,9 @@ public final class ColoredLight {
             out[0] = 1f / (FarHue.CELL * FarHue.NXZ);
             out[1] = 1f / (FarHue.CELL * FarHue.NY);
             out[2] = running && FarHue.allocated() ? 1f : 0f;
-            out[3] = LumisConfig.colorDarkOn.get() ? LumisConfig.colorDark.get().floatValue() : 0f;
+            // 0.18.0 (A-011): 0 until the darkness texture exists, so the shaders skip its fetch.
+            out[3] = LumisConfig.colorDarkOn.get() && HueVolume.dimTexture() != 0
+                    ? LumisConfig.colorDark.get().floatValue() : 0f;
         });
         // 0.14.0 (R-4): the colour fades where a light runs out (x: strength, y: level from which the colour is full).
         FrameUniforms.vec4("lumis_HueEdge", "x: edge fade strength (0 = off), y: light level with full colour", out -> {
@@ -256,6 +258,9 @@ public final class ColoredLight {
             if (FarHue.available()) {
                 // NeoVoxy reports emitters while it builds LOD meshes: rebuild them once so every section reports.
                 // 0.13.5: once every light-emitting state is coloured (below), so no section reports one neutral.
+                // 0.18.1 (AP-7): NeoVoxy joins its mesh workers after leaveLevel's clear, so a last report of the old
+                // level could wait in the queue and tint this one. Forget it before the new sections report.
+                FarHue.clear();
                 FarHue.setWanted(true);
                 FarHue.ensure();
                 farCollectPending = true;
@@ -537,13 +542,13 @@ public final class ColoredLight {
     }
 
     private static void onChunkLoad(ChunkEvent.Load event) {
-        if (running && event.getLevel().isClientSide() && event.getChunk() instanceof LevelChunk chunk) {
+        if (running && event.getLevel() == runningLevel && event.getChunk() instanceof LevelChunk chunk) {
             EmitterIndex.onChunkLoad(chunk);
         }
     }
 
     private static void onChunkUnload(ChunkEvent.Unload event) {
-        if (running && event.getLevel().isClientSide() && event.getChunk() instanceof LevelChunk chunk) {
+        if (running && event.getLevel() == runningLevel && event.getChunk() instanceof LevelChunk chunk) {
             EmitterIndex.onChunkUnload(chunk, CHANGED);
         }
     }
@@ -580,14 +585,16 @@ public final class ColoredLight {
     /** The client left a level (lib 0.10.3 hook): stop and drop everything that belongs to it. Main thread. */
     private static void leaveLevel() {
         pendingEntity = null;
+        // 0.18.0 (A-005): off first, so a light worker cannot add to the list after it was cleared.
+        boolean wasRunning = running;
+        running = false;
         synchronized (OFF_THREAD_LOCK) {
             offThreadLight.clear();
         }
         farRecolourDue = false;
         farCollectPending = false;
         DynamicHue.clear();
-        if (running) {
-            running = false;
+        if (wasRunning) {
             runningLevel = null;
             EmitterIndex.clear();
             FarHue.setWanted(false);
@@ -602,6 +609,11 @@ public final class ColoredLight {
             HueVolume.dropPools();
         }
         runningLevel = null;
+    }
+
+    /** 0.18.0: each frame without a world: the volume's pools are freed once its last jobs are back from the workers. */
+    public static void idle() {
+        HueVolume.idle();
     }
 
     private static void onLogin(ClientPlayerNetworkEvent.LoggingIn event) {

@@ -89,8 +89,10 @@ public final class SunModel {
                 light *= 1f + 0.15f * dayShare;
             }
         }
-        strength = profile.sun() ? light * weather : 0f;
-        clearStrength = profile.sun() ? light : 0f;
+        // 0.18.0 (B-015): and only where there is sky light, as the sun shadows ask (a modded dimension without it was lit).
+        boolean sun = profile.sun() && level.dimensionType().hasSkyLight();
+        strength = sun ? light * weather : 0f;
+        clearStrength = sun ? light : 0f;
 
         // Golden hour near the horizon, night below it; morning when the sun is in the east.
         float golden = 1f - smoothstep(0.08f, 0.5f, Math.abs(sy));

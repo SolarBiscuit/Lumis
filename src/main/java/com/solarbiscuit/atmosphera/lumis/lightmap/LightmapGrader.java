@@ -56,6 +56,17 @@ public final class LightmapGrader {
         SunModel.normalise(out);
     }
 
+    /**
+     * 0.18.0 (B-017): leaving a level: the next one is graded afresh, and its first seconds do not count as "another mod
+     * replaces the lightmap" (the time since the last world did).
+     */
+    public static void leaveLevel() {
+        gradedAt = 0L;
+        gradedValid = false;
+        expectedSince = 0L;
+        signature = Long.MIN_VALUE;
+    }
+
     /** Torch flicker: the random kick of one tick, scaled by the option. */
     public static float flicker(float vanilla) {
         return LightFeatures.lightmap != null && LightFeatures.lightmap.isActive()
@@ -197,7 +208,8 @@ public final class LightmapGrader {
     }
 
     private static int clamp(float v) {
-        return v <= 0f ? 0 : v >= 255f ? 255 : (int) v;
+        // 0.18.0 (B-026): rounded (cut off, a neutral grading could lose one step: weights that add up to 0.99999).
+        return v > 0f ? Math.min(255, (int) (v + 0.5f)) : 0;
     }
 
     /** Black-body colour (Tanner Helland's fit), scaled to luminance 1. */

@@ -124,6 +124,9 @@ public final class DynamicHue {
             } catch (Throwable t) {
                 continue;
             }
+            if (!Double.isFinite(X[count] + Y[count] + Z[count])) {
+                continue; // 0.18.0 (A-019): it would reach the terrain shader
+            }
             LUMINANCE[count] = Math.min(15, lum);
             CHROMA[count] = chromaOf(entity);
             count++;
@@ -153,6 +156,9 @@ public final class DynamicHue {
                 continue;
             }
             double d = (x - camera.x) * (x - camera.x) + (y - camera.y) * (y - camera.y) + (z - camera.z) * (z - camera.z);
+            if (!Double.isFinite(d)) {
+                continue; // 0.18.0 (A-019): no comparison holds for NaN, so it took a valid light's place
+            }
             // Keep the nearest MAX.
             int at;
             if (chosen < MAX) {
@@ -184,7 +190,10 @@ public final class DynamicHue {
         if (entity instanceof LivingEntity living) {
             ItemStack main = living.getMainHandItem();
             ItemStack off = living.getOffhandItem();
-            return emission(main) >= emission(off) ? chromaOf(main) : chromaOf(off);
+            int e = emission(main);
+            int f = emission(off);
+            // 0.18.0 (A-010): neither is a light block, but one may be a blaze rod or powder; an empty main hand won.
+            return e > f || e == f && (e > 0 || chromaOf(main) != 0) ? chromaOf(main) : chromaOf(off);
         }
         return 0;
     }

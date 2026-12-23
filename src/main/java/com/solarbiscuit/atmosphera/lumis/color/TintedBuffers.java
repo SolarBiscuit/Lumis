@@ -20,10 +20,11 @@ import java.util.ArrayList;
 public final class TintedBuffers implements MultiBufferSource {
     /**
      * 0.13.2: one instance per nesting depth of the entity and block-entity dispatchers (a block entity that draws
-     * another block entity or an entity, contraptions). With a single instance a nested tint reset the pool, and the
-     * outer object's consumers were redirected to the inner one's buffers and colour. Deeper levels share the last.
+     * another block entity or an entity, contraptions; 0.18.0 (A-018): 16 levels, was 4). With a single instance a
+     * nested tint reset the pool, and the outer object's consumers were redirected to the inner one's buffers and
+     * color. Deeper levels share the last.
      */
-    private static final TintedBuffers[] STACK = new TintedBuffers[4];
+    private static final TintedBuffers[] STACK = new TintedBuffers[16];
     private static int depth;
 
     /** The instance for the current nesting depth. Render thread. */

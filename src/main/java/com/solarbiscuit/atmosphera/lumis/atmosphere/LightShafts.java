@@ -209,10 +209,12 @@ public final class LightShafts {
     static float tailMist;
     static final float[] TAIL_COLOUR = new float[3];
     private static long tailAt;
+    /** 0.18.0 (A-020): this frame's pass marched the air (false again in a cave, under water or with the sun down). */
+    private static boolean tailOn;
 
     /** A march wrote the mist in the last 100 ms (else the LOD fog hook leaves NeoVoxy's fog alone). */
     static boolean tailFresh() {
-        return System.nanoTime() - tailAt < 100_000_000L;
+        return tailOn && System.nanoTime() - tailAt < 100_000_000L;
     }
 
     public static void register() {
@@ -224,6 +226,15 @@ public final class LightShafts {
                 .requiresGl(4, 6)
                 .register();
         PostPasses.register(feature, PostPasses.Stage.AFTER_WEATHER, 50, "lumis_light_shafts", LightShafts::render);
+        AtmosClient.onLeaveLevel(LightShafts::leaveLevel);
+    }
+
+    /** 0.18.0: the targets are freed on the way out of a level (they stayed allocated at the title screen). */
+    private static void leaveLevel() {
+        tailOn = false;
+        if (!Lumis.stopping) { // at shutdown the library has freed every GL object already
+            release();
+        }
     }
 
     private static final BlockPos.MutableBlockPos EYE = new BlockPos.MutableBlockPos();
@@ -288,7 +299,9 @@ public final class LightShafts {
     private static void render(PostPasses.Context ctx) {
         Minecraft mc = Minecraft.getInstance();
         ClientLevel level = mc.level;
-        if (level == null || failed || com.solarbiscuit.atmosphera.lumis.Lumis.stopping) {
+        tailOn = false;
+        // 0.18.0: not in the frame or two drawn while leaving a level: the targets were just freed (leaveLevel).
+        if (level == null || failed || com.solarbiscuit.atmosphera.lumis.Lumis.stopping || AtmosClient.leaving(level)) {
             return;
         }
         if (Minecraft.useShaderTransparency()) {
@@ -331,7 +344,9 @@ public final class LightShafts {
         }
         // 0.15.0: the march is compiled with or without stained glass, as the setting says.
         if (march != null && marchGlass != com.solarbiscuit.atmosphera.lumis.shadow.OccupancyVolume.glassActive()) {
-            reloadShaders();
+            // 0.18.0 (A-023): only the march depends on it (all seven programs were compiled again).
+            com.solarbiscuit.atmosphera.lib.gpu.GpuResources.deleteProgram(march.id());
+            march = null;
         }
         if (march == null && !compile()) {
             return;
@@ -422,6 +437,9 @@ public final class LightShafts {
         wasUnderwater = underwater;
         float golden = 1f - smoothstep(0.08f, 0.5f, Math.abs(SunModel.sunHeight));
         float rain = level.getRainLevel(ctx.partialTick());
+        // 0.18.0 (LR-9): what rain adds to the mist has its own option and follows how heavy the rain is.
+        float rainWeight = RainMist.weight(level, ctx.partialTick());
+        float rainMist = RainMist.factor(rainWeight);
         // 0.6.6: a sun (or moon) inside the skybox's own clouds (Nuit 1.0.1+ reports how much) gives weaker light in
         // the mist and no clear-sky rays or tight halo; see SkyCover.
         float cover = SkyCover.get();
@@ -478,7 +496,7 @@ public final class LightShafts {
                 GL20C.glUniform4f(p.u()[4], r, g, b, 0f);
                 float mist = LumisConfig.shaftMist.get().floatValue();
                 float density = underwater ? WATER_SCATTER
-                        : 0.0035f * (0.5f + mist) * (1f + 2f * golden) * (1f + 2f * rain);
+                        : 0.0035f * (0.5f + mist) * (1f + 2f * golden) * rainMist;
                 float limit = Math.min(LumisConfig.shaftDistance.get(), SunShadows.windowRadius() - 16);
                 if (underwater) {
                     // As far as one sees under water (vanilla's water fog grows with time spent under water).
@@ -499,6 +517,7 @@ public final class LightShafts {
                     TAIL_COLOUR[1] = Math.min(1f, fog[1] * sky + 0.2f * g);
                     TAIL_COLOUR[2] = Math.min(1f, fog[2] * sky + 0.2f * b);
                     tailAt = System.nanoTime();
+                    tailOn = true;
                 }
                 float contrast = LumisConfig.shaftContrast.get().floatValue();
                 // Gain: beams through shade come out somewhat brighter than before, the open glow dimmer.
@@ -506,8 +525,8 @@ public final class LightShafts {
                 // Phase (0.6.0): the forward lobe tightens a little at sunrise and sunset and flattens in rain; a weak
                 // back lobe (stronger in rain) keeps beams visible looking away from the sun.
                 float forward = Math.max(0f, Math.min(0.95f,
-                        LumisConfig.shaftAnisotropy.get().floatValue() + 0.1f * golden - 0.3f * rain)) * (1f - 0.7f * cover);
-                GL20C.glUniform4f(p.u()[7], forward, 0.3f, 0.12f + 0.18f * rain, 0f);
+                        LumisConfig.shaftAnisotropy.get().floatValue() + 0.1f * golden - 0.3f * rainWeight)) * (1f - 0.7f * cover);
+                GL20C.glUniform4f(p.u()[7], forward, 0.3f, 0.12f + 0.18f * rainWeight, 0f);
                 // Air colour by height: warmer low (more at golden hour), cooler high; luminance kept at 1.
                 float tintAmount = LumisConfig.shaftHeightTint.get().floatValue();
                 setTint(p.u()[8], lerp(0.97f, 0.90f, golden), lerp(0.92f, 0.78f, golden), tintAmount, 1f / 96f);
@@ -516,7 +535,7 @@ public final class LightShafts {
                 // sky (rain took the sun's strength away and raised the glow four times by day), and it grows with the
                 // square root of what rain and dusk add to the mist (9 times the mist in a rainy dusk whited lights out).
                 float glowGain = glowOn ? glowOption * GLOW_GAIN * (1f - 0.8f * Math.min(1f, SunModel.clearStrength))
-                        / (float) Math.sqrt((1f + 2f * golden) * (1f + 2f * rain)) : 0f;
+                        / (float) Math.sqrt((1f + 2f * golden) * rainMist) : 0f;
                 GL20C.glUniform4f(p.u()[10], glowGain, ColoredLight.glowReach(), 0f, 0f);
                 com.solarbiscuit.atmosphera.lumis.lightmap.LightmapGrader.airColour(level, GLOW_WARM);
                 GL20C.glUniform4f(p.u()[23], GLOW_WARM[0], GLOW_WARM[1], GLOW_WARM[2], 0f);
@@ -585,6 +604,8 @@ public final class LightShafts {
                 }
                 GL20C.glUniform4f(p.u()[3], r * k, g * k, b * k, 0f);
                 GL20C.glUniform4f(p.u()[4], WATER_ABSORB[0], WATER_ABSORB[1], WATER_ABSORB[2], path);
+                GL20C.glUniform4f(p.u()[5], scene.width() / (float) (divisor * rayA.width()),
+                        scene.height() / (float) (divisor * rayA.height()), 0f, 0f);
                 GL13C.glActiveTexture(GL13C.GL_TEXTURE13);
                 for (int pass = 0; pass < RAY_STEPS.length; pass++) {
                     boolean last = pass == RAY_STEPS.length - 1;
@@ -631,7 +652,7 @@ public final class LightShafts {
                 GL20C.glUniform4i(p.u()[4], divisor, history.valid() ? 1 : 0, 0, 0);
                 GL13C.glActiveTexture(com.solarbiscuit.atmosphera.lib.gpu.PostUnits.texture(U_LOW_DEPTH));
                 GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, lowDepth.texture());
-                resolveLowBound = true;
+                lowBound = true;
                 ctx.bindReproject(resolveReproject, stack);
                 GlslPrograms.drawFullscreen();
                 lightOut = target;
@@ -686,11 +707,6 @@ public final class LightShafts {
                 GL13C.glActiveTexture(com.solarbiscuit.atmosphera.lib.gpu.PostUnits.texture(U_LOW_DEPTH));
                 GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, 0);
             }
-            if (resolveLowBound) {
-                resolveLowBound = false;
-                GL13C.glActiveTexture(com.solarbiscuit.atmosphera.lib.gpu.PostUnits.texture(U_LOW_DEPTH));
-                GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, 0);
-            }
             if (occBound) {
                 occBound = false;
                 GL13C.glActiveTexture(com.solarbiscuit.atmosphera.lib.gpu.PostUnits.texture(U_OCC));
@@ -737,7 +753,7 @@ public final class LightShafts {
     private static boolean compile() {
         String header = GlslPrograms.header460();
         // Torrente's water style slots are in the frame block when Torrente is installed (0.7.2).
-        String water = FrameUniforms.glslBlock().contains("torrente_Absorb") ? "#define LUMIS_TORRENTE\n" : "";
+        String water = FrameUniforms.hasSlot("torrente_Absorb") ? "#define LUMIS_TORRENTE\n" : "";
         marchGlass = com.solarbiscuit.atmosphera.lumis.shadow.OccupancyVolume.glassActive();
         march = Program.of("Lumis shaft march", header + water + (marchGlass ? "#define LUMIS_GLASS\n" : "")
                         + ShaftGlsl.MARCH,
@@ -745,21 +761,24 @@ public final class LightShafts {
                 "u_Phase", "u_TintLow", "u_TintHigh", "u_Glow", "u_Hue", "u_Temporal",
                 "u_Water", "u_Absorb", "atmos_ColumnField", "u_HueDim", "u_Base", "u_Beam",
                 "lumis_OccTex", "u_Tail", "u_LowDepthM", "lumis_OccTint", "u_Warm");
-        rayMask = Program.of("Lumis sun-ray mask", header + ShaftGlsl.RAY_MASK, "u_Info", "u_SunPos", "u_Ray");
-        rayMaskWater = Program.of("Lumis Snell-window ray mask", header + ShaftGlsl.RAY_MASK_WATER, "u_Info", "u_SunPos",
-                "u_Ray", "u_InvViewProj", "u_ViewProj", "u_Surface", "u_Base");
-        rayBlur = Program.of("Lumis sun-ray blur", header + water + ShaftGlsl.RAY_BLUR, "u_Info", "u_SunPos", "u_Step",
-                "u_Light", "u_Tint");
-        composite = Program.of("Lumis shaft composite", header + ShaftGlsl.COMPOSITE, "u_Low", "u_Depth", "u_Info", "u_Mix",
-                "u_Scene", "u_Tone", "u_LowDepth");
-        depthDown = Program.of("Lumis shaft depth", header + com.solarbiscuit.atmosphera.lib.compat.lod.LodHost.GLSL
-                + ShaftGlsl.DEPTH_DOWN, "u_Depth", "u_Info", "atmos_DhDepth");
-        resolve = Program.of("Lumis shaft resolve", header + ShaftGlsl.RESOLVE, "u_Cur", "u_Hist", "u_Depth",
-                "u_InvViewProj", "u_Info", "u_LowDepthR");
-        if (resolve != null) {
-            resolveReproject = com.solarbiscuit.atmosphera.lib.gpu.PostPasses.locateReproject(resolve.id());
+        if (composite == null) {
+            rayMask = Program.of("Lumis sun-ray mask", header + ShaftGlsl.RAY_MASK, "u_Info", "u_SunPos", "u_Ray");
+            rayMaskWater = Program.of("Lumis Snell-window ray mask", header + ShaftGlsl.RAY_MASK_WATER, "u_Info", "u_SunPos",
+                    "u_Ray", "u_InvViewProj", "u_ViewProj", "u_Surface", "u_Base");
+            rayBlur = Program.of("Lumis sun-ray blur", header + water + ShaftGlsl.RAY_BLUR, "u_Info", "u_SunPos", "u_Step",
+                    "u_Light", "u_Tint", "u_Map");
+            composite = Program.of("Lumis shaft composite", header + ShaftGlsl.COMPOSITE, "u_Low", "u_Depth", "u_Info", "u_Mix",
+                    "u_Scene", "u_Tone", "u_LowDepth");
+            depthDown = Program.of("Lumis shaft depth", header + com.solarbiscuit.atmosphera.lib.compat.lod.LodHost.GLSL
+                    + ShaftGlsl.DEPTH_DOWN, "u_Depth", "u_Info", "atmos_DhDepth");
+            resolve = Program.of("Lumis shaft resolve", header + ShaftGlsl.RESOLVE, "u_Cur", "u_Hist", "u_Depth",
+                    "u_InvViewProj", "u_Info", "u_LowDepthR");
+            if (resolve != null) {
+                resolveReproject = com.solarbiscuit.atmosphera.lib.gpu.PostPasses.locateReproject(resolve.id());
+            }
         }
         if (march == null || rayMask == null || rayMaskWater == null || rayBlur == null || composite == null || depthDown == null || resolve == null) {
+            reloadShaders(); // 0.18.0 (A-023): the ones that did compile
             failed = true;
             Lumis.LOGGER.error("Light shafts are off: a shader did not compile (see above).");
             return false;
@@ -770,7 +789,8 @@ public final class LightShafts {
                 21, com.solarbiscuit.atmosphera.lib.gpu.PostUnits.unit(U_LOW_DEPTH), 22, com.solarbiscuit.atmosphera.lib.gpu.PostUnits.unit(U_TINT));
         units(resolve, 0, 13, 1, 14, 2, 12, 5, com.solarbiscuit.atmosphera.lib.gpu.PostUnits.unit(U_LOW_DEPTH));
         units(composite, 0, 13, 1, 12, 4, 14, 6, 15);
-        units(depthDown, 0, 12);
+        // 0.13.11: Distant Horizons depth on unit 13 (this program reads only unit 12 besides); set once since 0.18.0.
+        units(depthDown, 0, 12, 2, 13);
         return true;
     }
 
@@ -817,7 +837,6 @@ public final class LightShafts {
     /** Whether the march program was compiled with stained glass. */
     private static boolean marchGlass;
     private static boolean lowBound;
-    private static boolean resolveLowBound;
 
     /** The low-resolution depth (0.8.15; 0.13.1: r view depth, g window depth), from the scene depth on unit 12. */
     private static void runDepthDown(int divisor) {
@@ -828,8 +847,7 @@ public final class LightShafts {
         Program p = depthDown;
         GlCalls.useProgram(p.id());
         GL20C.glUniform4i(p.u()[1], divisor, 0, 0, 0);
-        // 0.13.11: Distant Horizons depth on unit 13 (this program reads only unit 12 besides), 0 without DH.
-        GL20C.glUniform1i(p.u()[2], 13);
+        // 0 without Distant Horizons.
         GL13C.glActiveTexture(GL13C.GL_TEXTURE13);
         GlCalls.bindTexture(GL11C.GL_TEXTURE_2D,
                 com.solarbiscuit.atmosphera.lib.compat.lod.LodHost.depthTexture(AtmosClient.frame()));

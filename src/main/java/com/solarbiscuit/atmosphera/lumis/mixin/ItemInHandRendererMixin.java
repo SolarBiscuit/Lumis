@@ -12,6 +12,14 @@ import org.spongepowered.asm.mixin.injection.ModifyVariable;
 public abstract class ItemInHandRendererMixin {
     @ModifyVariable(method = "renderArmWithItem", at = @At("HEAD"), argsOnly = true)
     private MultiBufferSource lumis$tint(MultiBufferSource buffers) {
-        return ColoredLight.tintCamera(buffers);
+        MultiBufferSource out = ColoredLight.tintCamera(buffers);
+        // 0.18.0 (B-020): whatever the item draws through the dispatchers uses the next tint instance.
+        com.solarbiscuit.atmosphera.lumis.color.TintedBuffers.enter();
+        return out;
+    }
+
+    @org.spongepowered.asm.mixin.injection.Inject(method = "renderArmWithItem", at = @At("RETURN"))
+    private void lumis$drawn(org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
+        com.solarbiscuit.atmosphera.lumis.color.TintedBuffers.exit();
     }
 }

@@ -40,7 +40,8 @@ final class EmitterScale {
         if (s == 1f || level <= 0) {
             return level;
         }
-        return Math.max(1, Math.min(15, Math.round(level * s)));
+        // 0.18.0 (A-008): a scale of 0 means no color at all (it left level 1).
+        return s <= 0f ? 0 : Math.max(1, Math.min(15, Math.round(level * s)));
     }
 
     /** Render thread, once a frame: a changed option rebuilds the colour volumes. */
@@ -93,7 +94,11 @@ final class EmitterScale {
             }
             String key = entry.substring(0, eq).trim();
             try {
-                float value = Math.max(0f, Math.min(2f, Float.parseFloat(entry.substring(eq + 1).trim())));
+                float parsed = Float.parseFloat(entry.substring(eq + 1).trim());
+                if (Float.isNaN(parsed)) {
+                    throw new NumberFormatException("NaN"); // parses, but is no scale (0.18.0)
+                }
+                float value = Math.max(0f, Math.min(2f, parsed));
                 int colon = key.indexOf(':');
                 int star = key.indexOf('*');
                 if (key.endsWith(":*")) {

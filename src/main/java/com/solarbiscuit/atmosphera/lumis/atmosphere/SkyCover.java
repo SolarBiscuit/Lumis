@@ -57,7 +57,8 @@ public final class SkyCover {
         }
         try {
             float cover = SunModel.sunHeight > 0f ? (float) sun.invokeExact() : (float) moon.invokeExact();
-            return Math.max(0f, Math.min(1f, cover));
+            // 0.18.0 (A-007): NaN counts as clear (it stayed in the smoothed value for the rest of the session).
+            return cover > 0f ? Math.min(1f, cover) : 0f;
         } catch (Throwable t) {
             failed = true;
             Lumis.LOGGER.warn("Light shafts: Nuit's sun cover could not be read ({}); ignored from now on.", t.toString());

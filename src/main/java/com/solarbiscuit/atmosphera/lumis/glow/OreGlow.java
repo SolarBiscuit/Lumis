@@ -86,7 +86,7 @@ public final class OreGlow {
             }
         });
         AtmosState.addListener((state, tier) -> {
-            if (LumisConfig.oreGlowBlocks.get() != builtFor) {
+            if (!LumisConfig.oreGlowBlocks.get().equals(builtFor)) { // by content (0.18.0, B-019)
                 rebuild("settings");
             }
         });
@@ -132,7 +132,8 @@ public final class OreGlow {
         boolean[] previous = table;
         table = next;
         Lumis.LOGGER.info("[Lumis] Glowing ores ({}): {} blocks", when, blocks);
-        if (!java.util.Arrays.equals(previous, next)) {
+        // 0.18.0 (B-019): no chunk rebuild while ores do not glow (turning them on rebuilds the chunks anyway).
+        if (feature.isActive() && !java.util.Arrays.equals(previous, next)) {
             Minecraft mc = Minecraft.getInstance();
             if (mc.level != null && mc.levelRenderer != null) {
                 mc.levelRenderer.allChanged();

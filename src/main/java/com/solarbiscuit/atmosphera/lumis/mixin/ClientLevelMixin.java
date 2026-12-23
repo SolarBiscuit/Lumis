@@ -16,6 +16,21 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class ClientLevelMixin {
     @Inject(method = "sendBlockUpdated", at = @At("HEAD"))
     private void lumis$blockChanged(BlockPos pos, BlockState oldState, BlockState newState, int flags, CallbackInfo ci) {
+        // 0.18.0 (B-012): only the world being played (a mod may tick a second client level), on the render thread.
+        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        if ((Object) this != mc.level) {
+            return;
+        }
+        if (com.mojang.blaze3d.systems.RenderSystem.isOnRenderThread()) {
+            lumis$changed(pos, oldState, newState);
+        } else {
+            BlockPos at = pos.immutable();
+            mc.execute(() -> lumis$changed(at, oldState, newState));
+        }
+    }
+
+    @org.spongepowered.asm.mixin.Unique
+    private static void lumis$changed(BlockPos pos, BlockState oldState, BlockState newState) {
         com.solarbiscuit.atmosphera.lumis.color.ColoredLight.onBlockChanged(pos, oldState, newState);
         // 0.12.0: the near-field occupancy volume (sun through windows).
         com.solarbiscuit.atmosphera.lumis.shadow.OccupancyVolume.onBlockChanged(pos, oldState, newState);
@@ -23,6 +38,8 @@ public abstract class ClientLevelMixin {
 
     @Inject(method = "setSectionDirtyWithNeighbors", at = @At("HEAD"))
     private void lumis$lightArrived(int x, int y, int z, CallbackInfo ci) {
-        com.solarbiscuit.atmosphera.lumis.color.ColoredLight.onLightChanged(x, y, z, true);
+        if ((Object) this == net.minecraft.client.Minecraft.getInstance().level) {
+            com.solarbiscuit.atmosphera.lumis.color.ColoredLight.onLightChanged(x, y, z, true);
+        }
     }
 }

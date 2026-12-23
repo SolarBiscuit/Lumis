@@ -94,6 +94,14 @@ final class EmitterIndex {
         SECTIONS.trim();
         QUEUE.trim(1024);
         LATER.trim();
+        // 0.18.0 (A-015): these grew to a big modpack's palette and stayed.
+        RESCAN.trim(256);
+        if (idStamp.length > 256) {
+            idWord = new int[256];
+            idStamp = new int[256];
+            idHolder = new boolean[256];
+            stamp = 0;
+        }
         verifyLeft = 64;
     }
 

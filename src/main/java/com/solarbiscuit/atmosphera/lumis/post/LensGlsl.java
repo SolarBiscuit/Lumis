@@ -59,7 +59,8 @@ final class LensGlsl {
                 const vec3 lumW = vec3(0.2126, 0.7152, 0.0722);
                 // 0.16.1 VU-8: Karis average: each tap weighed by 1 / (1 + luminance), so one bright pixel (a far torch,
                 // an ore speck) does not flicker in and out of the bloom as the camera moves (0.15.12: the plain mean).
-                vec4 kw = 1.0 / (1.0 + vec4(dot(c0, lumW), dot(c1, lumW), dot(c2, lumW), dot(c3, lumW)));
+                // 0.18.0 (B-023): never a negative luminance (a float target can hold one), which divided by zero at -1.
+                vec4 kw = 1.0 / (1.0 + max(vec4(dot(c0, lumW), dot(c1, lumW), dot(c2, lumW), dot(c3, lumW)), 0.0));
                 vec3 c = (c0 * kw.x + c1 * kw.y + c2 * kw.z + c3 * kw.w) / dot(kw, vec4(1.0));
                 vec4 depths = textureGather(u_Depth, uv, 0);
                 float world = 0.25 * dot(step(depths, vec4(0.99999)), vec4(1.0));
@@ -75,9 +76,14 @@ final class LensGlsl {
                     float d = min(min(depths.x, depths.y), min(depths.z, depths.w));
                     vec4 p = u_InvViewProj * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
                     vec3 rel = p.xyz / p.w;
-                    rel -= normalize(rel) * 0.5;
+                    rel -= rel * (0.5 / max(length(rel), 1e-3));
+                    // 0.18.0 (B-007): the volume repeats past its edge, so distant bright pixels took the hint of lamps
+                    // near the camera. Faded out as the terrain tint and the glow are.
+                    vec2 half_ = 0.5 / lumis_HueMix.xy;
+                    float inside = (1.0 - smoothstep(half_.x - 26.0, half_.x - 12.0, max(abs(rel.x), abs(rel.z))))
+                            * (1.0 - smoothstep(half_.y - 26.0, half_.y - 12.0, abs(rel.y)));
                     vec4 h = textureLod(u_Hue, (rel + atmos_CameraPos.xyz) * lumis_HueMix.xyx, 0.0);
-                    float hint = h.b > 0.02 ? smoothstep(0.72, 0.96, h.a / h.b) : 0.0;
+                    float hint = h.b > 0.02 ? smoothstep(0.72, 0.96, h.a / h.b) * inside : 0.0;
                     float sat = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
                     // 0.16.2: never raised (a night threshold under 0.25 was raised to 0.25 near lamps).
                     threshold = min(threshold, max(0.25, threshold - (0.28 + 0.12 * sat) * hint));

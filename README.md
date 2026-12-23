@@ -37,6 +37,7 @@ This is the feature set Lumis will have when its [roadmap](#roadmap) is complete
 - **Coloured mist.** Lantern and portal glow lights the air and stops at walls. An optional sky cookie gives faint beams over open land.
 - **Dust motes†, valley pooling† and mist noise†.** Procedural motes drifting with the wind, mist that follows the local ground, and a low-octave noise layer on HIGH.
 - **Underwater shafts.** Beams in water with the water's density and absorption colour, modulated by Torrente's caustics.
+- **Mist in rain.** Rain thickens the mist, from not at all to four times (0-150 %, default 50 %: twice); with Stratos a drizzle adds less than a downpour.
 - **Fog hand-over.** Mist and a two-layer fog tail continue over LODs as one fog.
 - **Bloom** from the sun core, emissive pixels and other known-bright sources, with an optional anamorphic streak.
 - **Wet sheen.** In rain, surfaces open to the sky darken a little and gain a sun and sky specular.
@@ -88,7 +89,7 @@ Dates are not promised. Each feature release is a minor version (0.X.0). Version
 
 - Minecraft **1.20.1** with Forge **47.x**
 - Java **17** or newer
-- [AtmospheraLib](https://github.com/SolarBiscuit/AtmospheraLib) **0.17.9** or newer (current builds: Lumis 0.17.2, AtmospheraLib 0.17.9)
+- [AtmospheraLib](https://github.com/SolarBiscuit/AtmospheraLib) **0.19.0** or newer (current builds: Lumis 0.18.2, AtmospheraLib 0.19.0)
 - An Embeddium-based terrain renderer (developed and tested with Xenon 0.3.31)
 - Optional: NeoVoxy or Voxy for LODs, CheapLighting for held lights, Nuit Forged for skybox suns, Torrente (underwater shafts take its water colour; without it they use Lumis's own), Atmosphera (the sunset light colour)
 

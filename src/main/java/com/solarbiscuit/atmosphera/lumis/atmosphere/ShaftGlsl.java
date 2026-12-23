@@ -191,8 +191,11 @@ final class ShaftGlsl {
                 tint *= mix(u_Warm.rgb, vec3(1.0), smoothstep(0.05, 0.4, length(hue)));
                 tint /= max(dot(tint, vec3(0.2126, 0.7152, 0.0722)), 0.05);
                 // Dark light (0.8.1) does not glow: its share of the light dims the glow.
-                tint *= 1.0 - clamp(textureLod(u_HueDim, (q + atmos_CameraPos.xyz) * lumis_HueMix.xyx, 0.0).r / h.b, 0.0, 1.0)
-                        * lumis_HueFar.w;
+                // 0.18.1 (AP-11): read only while there is any (lumis_HueFar.w: its strength, 0 without).
+                if (lumis_HueFar.w > 0.0) {
+                    tint *= 1.0 - clamp(textureLod(u_HueDim, (q + atmos_CameraPos.xyz) * lumis_HueMix.xyx, 0.0).r / h.b, 0.0, 1.0)
+                            * lumis_HueFar.w;
+                }
                 return tint * (level * level * fade * smoothstep(0.02, 0.4, h.b));
             }
 
@@ -409,15 +412,23 @@ final class ShaftGlsl {
                 float depth = centre.g;
                 vec3 rel = lumis_relDepth(u_InvViewProj, fpx, size, depth);
                 float sky = depth >= 1.0 ? 1.0 : 0.0;
-                vec2 uv = atmos_reproject(sky > 0.5 ? normalize(rel) : rel, sky);
-                if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
+                vec3 at = sky > 0.5 ? normalize(rel) : rel;
+                vec2 uv = atmos_reproject(at, sky);
+                // 0.18.0 (A-019): behind last frame's camera (clip w at or under 0) the division mirrors the point back
+                // into the screen. Written so that a NaN fails too.
+                float wasW = dot(vec4(atmos_PrevViewProj[0].w, atmos_PrevViewProj[1].w, atmos_PrevViewProj[2].w,
+                        atmos_PrevViewProj[3].w), vec4(at + atmos_CameraDelta.xyz * (1.0 - sky), 1.0 - sky));
+                if (!(wasW > 0.0 && all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0))))) {
                     o_Out = cur;
                     return;
                 }
                 // 0.14.3: uv is a full-screen position; the history texture is ceil(size / div) wide, so a texel's
                 // centre sits at uv * size / div in texels. Sampling it at uv * lowSize read history up to 0.75 texel off
                 // whenever the window size was not a multiple of the divisor (a constant smear, larger while moving).
-                vec2 histTexel = uv * vec2(size) / float(u_Info.x);
+                // 0.18.0 (A-021): and minus how far the pixel this texel stands for (fpx) lies from the middle of the texel
+                // (0.125 texel at a divisor of 4): a still picture's history moved by that much every frame, a slow blur.
+                vec2 histTexel = uv * vec2(size) / float(u_Info.x)
+                        - ((vec2(fpx) + 0.5) / float(u_Info.x) - (vec2(px) + 0.5));
                 vec4 hist = clamp(textureLod(u_Hist, histTexel / vec2(lowSize), 0.0), boxLo, boxHi);
                 // Motion this frame in low-resolution texels (moving and turning alike).
                 float moved = length(histTexel - (vec2(px) + 0.5));
@@ -443,7 +454,7 @@ final class ShaftGlsl {
             void main() {
                 vec2 size = vec2(textureSize(u_Depth, 0));
                 int div = u_Info.x;
-                int gathers = max(div / 2, 1);
+                int gathers = (div + 1) / 2; // 0.18.0 (A-006): rounded up, an odd divisor missed a row and a column
                 vec2 base = floor(gl_FragCoord.xy) * float(div);
                 float sky = 0.0;
                 for (int j = 0; j < gathers; j++) {
@@ -500,7 +511,7 @@ final class ShaftGlsl {
                 vec3 q = dir * (u_Surface.x / dir.y);
                 float plane = (u_ViewProj * vec4(q, 1.0)).w;
                 float tolerance = 0.06 * plane + 0.4;
-                int gathers = max(div / 2, 1);
+                int gathers = (div + 1) / 2; // 0.18.0: rounded up (see RAY_MASK)
                 vec2 base = floor(gl_FragCoord.xy) * float(div);
                 float open = 0.0;
                 for (int j = 0; j < gathers; j++) {
@@ -536,10 +547,12 @@ final class ShaftGlsl {
             uniform vec4 u_Light;   // rgb: light colour with every strength applied
             uniform vec4 u_Tint;    // rgb: water absorption per block without Torrente, w: blocks of water the rays
                                     // cross (0 above water)
+            uniform vec4 u_Map;     // xy: this texture's uv per screen uv (0.18.0, A-021): it is ceil(size / divisor) wide, so
+                                    // the two differ when the window is no multiple of the divisor
             out vec4 o_Out;
 
             void main() {
-                vec2 uv = gl_FragCoord.xy / vec2(textureSize(u_Src, 0));
+                vec2 uv = gl_FragCoord.xy / (vec2(textureSize(u_Src, 0)) * u_Map.xy);
                 vec2 toSun = u_SunPos.xy - uv;
                 int taps = u_Info.y;
                 vec2 stepUv = toSun * (u_Step.x / float(taps));
@@ -548,7 +561,7 @@ final class ShaftGlsl {
                 float wSum = 0.0;
                 float w = 1.0;
                 for (int i = 0; i < taps; i++) {
-                    acc += w * texture(u_Src, uv + stepUv * (float(i) + jit)).r;
+                    acc += w * texture(u_Src, (uv + stepUv * (float(i) + jit)) * u_Map.xy).r;
                     wSum += w;
                     w *= u_Step.w;
                 }
@@ -674,7 +687,7 @@ final class ShaftGlsl {
                     }
                 }
                 vec4 v = (s00 * wts.x + s10 * wts.y + s01 * wts.z + s11 * wts.w) / max(dot(wts, vec4(1.0)), 1e-6);
-                v = vec4(v.rgb * scale, pow(max(v.a, 0.0), scale));
+                v = vec4(v.rgb * scale, pow(max(v.a, 1e-6), scale)); // never pow(0, 0) (0.18.0, A-019)
                 float t = mix(1.0, v.a, u_Mix.x);
                 // The mist scatters sky light too, not only sunlight: what it takes from the scene comes back as the
                 // fog colour (Atmospherics' colour, dark at night), so thick low mist turns hazy, not grey.

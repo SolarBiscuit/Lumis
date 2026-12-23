@@ -66,7 +66,8 @@ final class WetGlsl {
                             // 0.17.0: the golden sun switch (atmos_SunDisc.y, lib 0.17.8) picks one or the other with
                             // no branch: g = 1 is the study's lobe, g = 0 the 0.15.12 Phong lobe.
                             float lumisG = atmos_SunDisc.y;
-                            float lumisNH = max(dot(lumisNr, normalize(lumis_Sun.xyz - lumisV)), 0.0);
+                            vec3 lumisH = lumis_Sun.xyz - lumisV; // 0 looking straight down the light (0.18.0, B-006)
+                            float lumisNH = max(dot(lumisNr, lumisH / max(length(lumisH), 1e-4)), 0.0);
                             float lumisLobe = mix(max(dot(lumisR, lumis_Sun.xyz), 0.0), lumisNH, lumisG);
                             float lumisSun = (pow(lumisLobe, mix(96.0, 200.0, lumisG)) * mix(1.0, (208.0 / 25.0) * 0.12, lumisG)
                                     + pow(lumisNH, 24.0) * (0.04 * lumisG)) * lumis_Sun.w * lumis_Wet.z;

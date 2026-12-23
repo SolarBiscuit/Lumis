@@ -1,9 +1,14 @@
 {
-    "atmosphera.feature.lumis.lightmap": "Light colour",
+    "atmosphera.feature.lumis.lightmap": "Light color",
     "atmosphera.feature.lumis.sun_shading": "Sun shading",
     "atmosphera.feature.lumis.lod_sun_shading": "Sun shading on Voxy LODs",
     "atmosphera.feature.lumis.entity_light": "Entity sun light",
     "atmosphera.feature.lumis.sun_shadows": "Sun shadows",
     "atmosphera.feature.lumis.light_shafts": "Light shafts",
-    "atmosphera.feature.lumis.colored_light": "Coloured block light"
+    "atmosphera.feature.lumis.colored_light": "Colored block light",
+    "atmosphera.feature.lumis.lens": "Lens effects",
+    "atmosphera.feature.lumis.ore_glow": "Glowing ores",
+    "atmosphera.feature.lumis.sun_occupancy": "Sun through windows",
+    "atmosphera.feature.lumis.sun_glass": "Stained glass sunlight",
+    "atmosphera.feature.lumis.wet_sheen": "Wet surfaces in rain"
 }

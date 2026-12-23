@@ -150,7 +150,7 @@ public final class FarShadows {
     /** Once per frame from {@link SunShadows#update} (render thread). {@code on}: sun shadows run and LOD shadows wanted. */
     static void update(boolean on, float sunX, float sunY, float sunZ) {
         // 0.13.5 (IT-7): not while the client is leaving the level (it restarted there).
-        if (!on || !available() || fboFailed || AtmosClient.leaving(net.minecraft.client.Minecraft.getInstance().level)) {
+        if (!on || !available() || fboFailed || program == 0 || AtmosClient.leaving(net.minecraft.client.Minecraft.getInstance().level)) {
             if (running) {
                 stop();
             }
@@ -188,6 +188,8 @@ public final class FarShadows {
         valid = false;
         statusLogs = 0;
         builtUploads = -1;
+        builtElevation = Float.NaN;
+        builtAt = System.nanoTime() - BUILD_INTERVAL_NS; // 0.18.0: the next world's first build does not wait
         if (fboA != 0) GpuResources.deleteFramebuffer(fboA);
         if (fboB != 0) GpuResources.deleteFramebuffer(fboB);
         if (texA != 0) GpuResources.deleteTexture(texA);
@@ -207,6 +209,11 @@ public final class FarShadows {
 
     /** False when a framebuffer is incomplete (0.13.8: logged once; the far map stays off until a shader reload). */
     private static boolean allocate() {
+        // 0.18.0 (B-010): the program first: without it nothing is allocated and NeoVoxy is not asked for heights.
+        ensureProgram();
+        if (program == 0) {
+            return false;
+        }
         texA = com.solarbiscuit.atmosphera.lib.gpu.Textures.create2D("Lumis far horizon A", N, N, GL30C.GL_RG32F, GL30C.GL_RG, GL11C.GL_FLOAT,
                 GL11C.GL_NEAREST, GL11C.GL_REPEAT);
         texB = com.solarbiscuit.atmosphera.lib.gpu.Textures.create2D("Lumis far horizon B", N, N, GL30C.GL_RG32F, GL30C.GL_RG, GL11C.GL_FLOAT,
@@ -219,7 +226,6 @@ public final class FarShadows {
             fboFailed = true;
             return false;
         }
-        ensureProgram();
         builtUploads = -1;
         valid = false;
         return true;
@@ -266,7 +272,9 @@ public final class FarShadows {
         }
         float elevation = (float) Math.atan2(sunY, horizontal);
         // 0.13.8: the sun is always above the horizon here (the test above), so the old "sun side" term never fired.
-        boolean moved = Float.isNaN(builtElevation) || Math.abs(elevation - builtElevation) > 0.004f;
+        // 0.18.0 (B-010): or turned (a sun path that changes with the season), as HorizonMap tests it.
+        boolean moved = Float.isNaN(builtElevation) || Math.abs(elevation - builtElevation) > 0.004f
+                || (sunX * dirX + sunZ * dirZ) / horizontal < 0.9999f;
         boolean changed = builtUploads != uploads || builtCentreX != centreX || builtCentreZ != centreZ;
         if (valid && !(changed || moved) || now - builtAt < BUILD_INTERVAL_NS) {
             return;

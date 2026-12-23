@@ -203,13 +203,20 @@ public final class ShadowGlsl {
                 vec2 f = c - vec2(b0);
                 ivec2 m = ivec2(textureSize(far, 0) - 1);
                 vec2 h00 = texelFetch(far, b0 & m, 0).rg;
-                vec4 s = vec4(h00.r, texelFetch(far, (b0 + ivec2(1, 0)) & m, 0).r,
-                        texelFetch(far, (b0 + ivec2(0, 1)) & m, 0).r, texelFetch(far, (b0 + ivec2(1, 1)) & m, 0).r);
-                if (all(lessThan(s, vec4(-1e3)))) return 1.0;
+                vec2 h10 = texelFetch(far, (b0 + ivec2(1, 0)) & m, 0).rg;
+                vec2 h01 = texelFetch(far, (b0 + ivec2(0, 1)) & m, 0).rg;
+                vec2 h11 = texelFetch(far, (b0 + ivec2(1, 1)) & m, 0).rg;
+                vec4 s = vec4(h00.r, h10.r, h01.r, h11.r);
+                vec4 has = step(vec4(-1e3), s);
+                if (dot(has, vec4(1.0)) < 0.5) return 1.0;
+                // 0.18.0 (B-021): the blocker's distance (the soft edge's width) from the cells that have a blocker,
+                // interpolated as the height is. The first cell's alone changed the edge at every cell border.
+                vec4 bw = has * vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+                float blocker = dot(bw, vec4(h00.g, h10.g, h01.g, h11.g)) / max(dot(bw, vec4(1.0)), 1e-4);
                 // An empty cell (no blocker towards the sun) counts as a shadow line well below the point.
                 s = max(s, vec4(w.y - 32.0));
                 float sh = mix(mix(s.x, s.y, f.x), mix(s.z, s.w, f.x), f.y);
-                float vis = clamp((w.y - sh) / (1.0 + h00.g / lumis_FarShadowWin.w * 0.02) + 0.5, 0.0, 1.0);
+                float vis = clamp((w.y - sh) / (1.0 + blocker / lumis_FarShadowWin.w * 0.02) + 0.5, 0.0, 1.0);
                 float facing = dot(n, n) > 0.0 ? smoothstep(0.05, 0.3, dot(n, lumis_Sun.xyz)) : 1.0;
                 return mix(1.0, vis, clamp(farEdge / 128.0, 0.0, 1.0) * abs(lumis_FarShadowSun.w) * facing);
             }

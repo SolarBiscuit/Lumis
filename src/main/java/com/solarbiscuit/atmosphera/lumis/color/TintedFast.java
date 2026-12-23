@@ -22,6 +22,9 @@ final class TintedFast extends TintedBuffers.Tinted implements VertexBufferWrite
 
     @Override
     public void push(MemoryStack stack, long ptr, int count, VertexFormatDescription format) {
+        if (count <= 0) {
+            return;
+        }
         VertexBufferWriter out = VertexBufferWriter.of(d);
         if (!format.containsElement(CommonVertexAttribute.COLOR)) {
             out.push(stack, ptr, count, format);

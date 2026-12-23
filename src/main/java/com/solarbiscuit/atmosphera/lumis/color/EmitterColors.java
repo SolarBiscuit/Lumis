@@ -747,10 +747,16 @@ public final class EmitterColors {
                 if (brightest == null) {
                     continue;
                 }
-                int packed = classify(brightest);
+                int packed;
+                String source;
+                // 0.18.0 (A-004): under the class lock, as every other caller: mesh threads classify at the same time.
+                synchronized (EmitterColors.class) {
+                    packed = classify(brightest);
+                    source = lastSource;
+                }
                 tint(packed, tint);
                 out.write(String.format(Locale.ROOT, "%s,%d,%s,%.2f,%.2f,%.2f%n", BuiltInRegistries.BLOCK.getKey(block),
-                        brightest.getLightEmission(), lastSource, tint[0], tint[1], tint[2]));
+                        brightest.getLightEmission(), source, tint[0], tint[1], tint[2]));
                 n++;
             }
         } catch (IOException e) {

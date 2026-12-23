@@ -115,6 +115,10 @@ final class FarHue {
 
             @Override
             public void sectionEmitters(int lod, int sx, int sy, int sz, long[] emitters, int count) {
+                // 0.18.1 (AP-7): a mesh worker past NeoVoxy's own check can still report while a level is being left.
+                if (!wanted) {
+                    return;
+                }
                 int voxel = 1 << lod;
                 int ox = (sx << 5) << lod;
                 int oy = (sy << 5) << lod;
@@ -232,7 +236,7 @@ final class FarHue {
     }
 
     private static long sectionKey(int lod, int sx, int sy, int sz) {
-        return (long) lod << 60 | ((long) sx & 0xFFFFF) << 40 | ((long) sy & 0xFFF) << 28 | ((long) sz & 0xFFFFFFF);
+        return com.solarbiscuit.atmosphera.lib.compat.lod.LodSectionKey.of(lod, sx, sy, sz); // 0.18.2: the lib's, same bits
     }
 
     private static long brickKey(int bx, int by, int bz) {
@@ -437,11 +441,21 @@ final class FarHue {
         worker.execute(() -> {
             try {
                 RESULTS.add(new Result(slot, gen, compute(use, ox, oy, oz)));
+            } catch (RuntimeException e) {
+                // 0.18.0 (A-013): the brick stays uncolored until its next report; it kept its old color unseen.
+                RESULTS.add(new Result(slot, gen, null));
+                if (!warnedWorker) {
+                    warnedWorker = true;
+                    Lumis.LOGGER.warn("Distant light color: a cell block could not be computed and is left out", e);
+                }
             } finally {
                 IN_FLIGHT.decrementAndGet();
             }
         });
     }
+
+    /** Written by the single worker only. */
+    private static boolean warnedWorker;
 
     private static void recycle(byte[] rgba) {
         if (rgba != null) {

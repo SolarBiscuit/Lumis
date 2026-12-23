@@ -13,7 +13,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
-import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -46,6 +45,12 @@ public final class WetSheen {
                 .switchedBy(LumisConfig.wetSheen)
                 .register();
         ColumnFieldShader.requireInTerrain(feature);
+        // 0.18.0 (B-016): ground that was wet in one world was still wet on joining the next.
+        com.solarbiscuit.atmosphera.lib.client.AtmosClient.onLeaveLevel(() -> {
+            wetness = 0f;
+            rainHere = 0f;
+            CLOCK.reset();
+        });
         int lit = ShaderSnippets.PASS_SOLID | ShaderSnippets.PASS_CUTOUT;
         ShaderSnippets.register(feature, ShaderHook.FRAG_DECL, ShaderSnippets.PASS_ALL, 30, WetGlsl.FRAG_DECL);
         ShaderSnippets.register(feature, ShaderHook.FRAG_PRE_FOG, lit, 30, WetGlsl.FRAG_PRE_FOG);

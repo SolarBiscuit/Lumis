@@ -32,11 +32,15 @@ final class LodFog {
                 vec4 lumisM = voxyExt_fogData[%1$d];
                 if (dist > lumisM.w) {
                     float lumisDy = position.y / max(dist, 1e-3);
-                    float lumisA0 = max(-lumisM.z + lumisM.w * lumisDy, 0.0);
-                    float lumisA1 = max(-lumisM.z + dist * lumisDy, 0.0);
-                    float lumisE0 = exp(-lumisA0 * lumisM.y);
-                    float lumisAvg = abs(lumisA1 - lumisA0) < 0.01 ? lumisE0
-                            : (lumisE0 - exp(-lumisA1 * lumisM.y)) / ((lumisA1 - lumisA0) * lumisM.y);
+                    // 0.18.0 (A-020): the mean of exp(-max(height, 0) / scale) along the ray, from its integral: the
+                    // height itself below sea level, (1 - exp) above. Clamping the two ends first gave a ray that
+                    // crosses sea level too little mist.
+                    float lumisA0 = lumisM.w * lumisDy - lumisM.z;
+                    float lumisA1 = dist * lumisDy - lumisM.z;
+                    float lumisI0 = min(lumisA0, 0.0) + (1.0 - exp(-max(lumisA0, 0.0) * lumisM.y)) / lumisM.y;
+                    float lumisI1 = min(lumisA1, 0.0) + (1.0 - exp(-max(lumisA1, 0.0) * lumisM.y)) / lumisM.y;
+                    float lumisAvg = abs(lumisA1 - lumisA0) < 0.05 ? exp(-max(lumisA0, 0.0) * lumisM.y)
+                            : (lumisI1 - lumisI0) / (lumisA1 - lumisA0);
                     float lumisCover = voxyExt_fogData[%2$d].w * (1.0 - exp(-lumisM.x * (dist - lumisM.w) * lumisAvg));
                     colour = mix(colour, voxyExt_fogData[%2$d].rgb, lumisCover);
                     builtIn *= 1.0 - lumisCover;

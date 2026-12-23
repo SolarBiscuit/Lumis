@@ -234,7 +234,9 @@ public final class CoralLight {
                 try {
                     level = Math.max(0, Math.min(15, Integer.parseInt(entry.substring(eq + 1).trim())));
                 } catch (NumberFormatException e) {
-                    Lumis.LOGGER.warn("Coral light: not a number in extra_blocks entry \"{}\"", entry);
+                    // 0.18.0 (B-009): the entry is left out (the block glowed at the plant level instead).
+                    Lumis.LOGGER.warn("Coral light: not a number in extra_blocks entry \"{}\"; it is ignored", entry);
+                    continue;
                 }
             }
             found.add(block);
@@ -362,11 +364,12 @@ public final class CoralLight {
     private static int check(ServerLevel level, LevelChunk chunk, Set<Block> blocks, BlockPos.MutableBlockPos pos) {
         LevelChunkSection[] sections = chunk.getSections();
         int relit = 0;
+        java.util.function.Predicate<BlockState> listed = s -> blocks.contains(s.getBlock()); // one per chunk (0.18.0)
         int x0 = chunk.getPos().getMinBlockX();
         int z0 = chunk.getPos().getMinBlockZ();
         for (int i = 0; i < sections.length; i++) {
             LevelChunkSection section = sections[i];
-            if (section == null || section.hasOnlyAir() || !section.maybeHas(s -> blocks.contains(s.getBlock()))) {
+            if (section == null || section.hasOnlyAir() || !section.maybeHas(listed)) {
                 continue;
             }
             int y0 = chunk.getSectionYFromSectionIndex(i) << 4;
@@ -378,9 +381,9 @@ public final class CoralLight {
                             continue;
                         }
                         pos.set(x0 + x, y0 + y, z0 + z);
-                        int emission = state.getLightEmission();
+                        int emission = state.getLightEmission(level, pos);
                         int stored = level.getBrightness(LightLayer.BLOCK, pos);
-                        if (emission != 0 ? stored < emission : stored > 0) {
+                        if (stored < emission || stored > emission && unexplained(level, pos, stored)) {
                             level.getChunkSource().getLightEngine().checkBlock(pos.immutable());
                             relit++;
                         }
@@ -390,6 +393,23 @@ public final class CoralLight {
         }
         return relit;
     }
+
+    /**
+     * 0.18.0 (B-008): light above the block's own that no neighbor passes on: left from a brighter setting. Before, dark
+     * coral lit by a torch was checked again at every load, and coral saved at a higher level was never lowered.
+     */
+    private static boolean unexplained(ServerLevel level, BlockPos.MutableBlockPos pos, int stored) {
+        int x = pos.getX(), y = pos.getY(), z = pos.getZ();
+        int brightest = 0;
+        for (net.minecraft.core.Direction d : DIRECTIONS) {
+            pos.set(x + d.getStepX(), y + d.getStepY(), z + d.getStepZ());
+            brightest = Math.max(brightest, level.getBrightness(LightLayer.BLOCK, pos));
+        }
+        pos.set(x, y, z);
+        return stored > brightest - 1;
+    }
+
+    private static final net.minecraft.core.Direction[] DIRECTIONS = net.minecraft.core.Direction.values();
 
     // ---- Both sides ----
 
@@ -405,20 +425,27 @@ public final class CoralLight {
         if (levels.equals(applied)) {
             return false;
         }
-        for (Map.Entry<BlockState, Integer> e : ORIGINAL.entrySet()) {
-            ((BlockStateBaseAccessor) e.getKey()).lumis$setLightEmission(e.getValue());
-        }
+        // 0.18.0 (B-002): each state goes straight to its new level. All were set back first, so a light worker reading
+        // in between (chunks being lit during a reload) saw coral that stays lit as dark.
+        Map<BlockState, Integer> before = new IdentityHashMap<>(ORIGINAL);
         ORIGINAL.clear();
         for (Map.Entry<Block, Integer> e : levels.entrySet()) {
             int level = e.getValue();
             for (BlockState state : e.getKey().getStateDefinition().getPossibleStates()) {
-                int own = state.getLightEmission();
+                Integer was = before.get(state);
+                int own = was != null ? was : state.getLightEmission();
                 if (own >= level) {
                     continue;
                 }
+                before.remove(state);
                 ORIGINAL.put(state, own);
-                ((BlockStateBaseAccessor) state).lumis$setLightEmission(level);
+                if (state.getLightEmission() != level) {
+                    ((BlockStateBaseAccessor) state).lumis$setLightEmission(level);
+                }
             }
+        }
+        for (Map.Entry<BlockState, Integer> e : before.entrySet()) {
+            ((BlockStateBaseAccessor) e.getKey()).lumis$setLightEmission(e.getValue());
         }
         applied = Map.copyOf(levels);
         Runnable r = onChange;
@@ -451,6 +478,8 @@ public final class CoralLight {
 
     /** Server to client: the coral blocks and their light levels (empty = none). */
     private record Levels(Map<ResourceLocation, Integer> ids) {
+        private static final int MAX_IDS = 4096;
+
         static Levels of(Map<Block, Integer> levels) {
             Map<ResourceLocation, Integer> ids = new LinkedHashMap<>();
             for (Map.Entry<Block, Integer> e : levels.entrySet()) {
@@ -460,15 +489,23 @@ public final class CoralLight {
         }
 
         void encode(FriendlyByteBuf buf) {
-            buf.writeVarInt(ids.size());
+            // 0.18.0 (B-009): no more than decode takes.
+            int left = Math.min(ids.size(), MAX_IDS);
+            buf.writeVarInt(left);
             for (Map.Entry<ResourceLocation, Integer> e : ids.entrySet()) {
+                if (left-- <= 0) {
+                    break;
+                }
                 buf.writeResourceLocation(e.getKey());
                 buf.writeByte(e.getValue());
             }
         }
 
         static Levels decode(FriendlyByteBuf buf) {
-            int n = Math.min(buf.readVarInt(), 4096);
+            int n = buf.readVarInt();
+            if (n < 0 || n > MAX_IDS) {
+                throw new io.netty.handler.codec.DecoderException("Coral light: " + n + " blocks");
+            }
             Map<ResourceLocation, Integer> ids = new LinkedHashMap<>();
             for (int i = 0; i < n; i++) {
                 ids.put(buf.readResourceLocation(), (int) buf.readByte());
@@ -478,8 +515,8 @@ public final class CoralLight {
 
         void handle(Supplier<NetworkEvent.Context> ctx) {
             Map<ResourceLocation, Integer> copy = ids;
-            ctx.get().enqueueWork(() -> applyFromServer(copy));
-            ctx.get().setPacketHandled(true);
+            // 0.18.2: only while still connected; levels decoded just before a logout lit the corals of the next world
+            com.solarbiscuit.atmosphera.lib.net.AtmosNet.onMainThread(ctx, () -> applyFromServer(copy));
         }
     }
 }

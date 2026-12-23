@@ -22,13 +22,13 @@ public abstract class SingleQuadParticleMixin extends Particle {
     @Unique
     private static final float[] LUMIS_TINT = new float[3];
     @Unique
-    private static float lumis$r;
+    private float lumis$r;
     @Unique
-    private static float lumis$g;
+    private float lumis$g;
     @Unique
-    private static float lumis$b;
+    private float lumis$b;
     @Unique
-    private static boolean lumis$active;
+    private boolean lumis$active;
 
     protected SingleQuadParticleMixin(ClientLevel level, double x, double y, double z) {
         super(level, x, y, z);
@@ -36,7 +36,9 @@ public abstract class SingleQuadParticleMixin extends Particle {
 
     @Inject(method = "render", at = @At("HEAD"))
     private void lumis$tintStart(VertexConsumer buffer, Camera camera, float partial, CallbackInfo ci) {
-        lumis$active = false;
+        // 0.18.0 (B-005): the saved color belongs to the particle. When its last draw was cut off (an exception, another
+        // mod ending it early), the color is put back here instead of being tinted again each frame.
+        lumis$restore();
         // 0.13.8: the particle's light (a level lookup) only while particle tint is on.
         if (ParticleTint.enabled() && ParticleTint.at(this.x, this.y, this.z, this.getLightColor(partial), LUMIS_TINT)) {
             lumis$r = this.rCol;
@@ -58,6 +60,11 @@ public abstract class SingleQuadParticleMixin extends Particle {
 
     @Inject(method = "render", at = @At("RETURN"))
     private void lumis$tintEnd(VertexConsumer buffer, Camera camera, float partial, CallbackInfo ci) {
+        lumis$restore();
+    }
+
+    @Unique
+    private void lumis$restore() {
         if (lumis$active) {
             this.rCol = lumis$r;
             this.gCol = lumis$g;

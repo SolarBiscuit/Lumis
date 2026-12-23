@@ -64,7 +64,11 @@ public final class SunShadows {
             OccupancyVolume.leaveLevel();
             if (!Lumis.stopping) {
                 FarShadows.clear();
+                // 0.18.0: and the near map (its textures stayed allocated at the title screen).
+                HorizonMap.release();
+                ColumnField.stop(SunShadows.class);
             }
+            running = false;
         });
         feature = AtmosFeature.builder(Lumis.MOD_ID, "sun_shadows")
                 .provides(Capability.SUN_SHADOWS)
@@ -106,9 +110,10 @@ public final class SunShadows {
             out[0] = FarShadows.dirX;
             out[1] = FarShadows.dirZ;
             out[2] = FarShadows.tan;
-            float strength = running && FarShadows.texture() != 0 ? Math.max(0.01f, LightSet.active().shadowStrength()) : 0f;
+            float strength = running && FarShadows.texture() != 0 ? LightSet.active().shadowStrength() : 0f; // 0 allowed (0.18.0, B-021)
             // Negative: the debug view (0.10.4) draws the raw distant visibility on LODs.
-            out[3] = LumisConfig.lodShadowDebug.get() ? -strength : strength;
+            out[3] = LumisConfig.lodShadowDebug.get() && running && FarShadows.texture() != 0
+                    ? -Math.max(0.01f, strength) : strength;
         });
         FrameUniforms.vec4("lumis_ShadowMix", "x: shadow strength (0 = none), y: fade length at the window edge, z: tan(elevation) now, w: sunflecks under leaves", out -> {
             out[0] = running && HorizonMap.valid ? LightSet.active().shadowStrength() : 0f;
@@ -132,7 +137,8 @@ public final class SunShadows {
     /** Once per frame, after {@link SunModel#update}. */
     public static void update(Minecraft mc) {
         ClientLevel level = mc.level;
-        boolean want = level != null && feature.isActive() && level.dimensionType().hasSkyLight();
+        boolean want = level != null && feature.isActive() && level.dimensionType().hasSkyLight()
+                && !com.solarbiscuit.atmosphera.lib.client.AtmosClient.leaving(level);
         if (want) {
             DimensionProfiles.Profile profile = DimensionProfiles.get(level);
             want = profile.sun() && profile.shadows();
@@ -172,7 +178,8 @@ public final class SunShadows {
      * is touched.
      */
     public static int entityLight(Entity entity, float partial, int packed) {
-        if (!running || !HorizonMap.valid || !entityShadows || SunModel.strength <= 0f) {
+        // 0.18.0 (B-014): not an entity of another level (a mod's preview world): these are this world's heights.
+        if (!running || !HorizonMap.valid || !entityShadows || SunModel.strength <= 0f || entity.level() != farLevel) {
             return packed;
         }
         int skyUv = (packed >>> 16) & 0xFFFF;

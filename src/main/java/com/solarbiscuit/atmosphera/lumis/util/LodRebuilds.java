@@ -22,10 +22,6 @@ public final class LodRebuilds {
     private LodRebuilds() {
     }
 
-    /** Kept for the mod constructor; the leave-level record is the lib's since 0.13.11. */
-    public static void register() {
-    }
-
     /**
      * Asks NeoVoxy to mesh every loaded LOD section again, so each reports its emitters, and stamps the time. 0.15.9:
      * a remesh in place (lib 0.17.4, NeoVoxy 1.47.2+): the renderer, its geometry and shaders stay, where the full

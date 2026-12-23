@@ -52,6 +52,8 @@ public final class LumisConfig {
     public static AtmosOption<Double> shaftStrength;
     public static AtmosOption<Double> shaftMist;
     public static AtmosOption<Integer> shaftDistance;
+    /** 0.18.0 (LR-9): what rain adds to the mist (RainMist). */
+    public static AtmosOption<Double> shaftRainMist;
     public static AtmosOption<Double> shaftAnisotropy;
     public static AtmosOption<Double> shaftContrast;
     public static AtmosOption<Boolean> shaftSunRays;
@@ -95,7 +97,6 @@ public final class LumisConfig {
     public static AtmosOption<Double> lensVignette;
     public static AtmosOption<Double> lensVignetteSize;
     public static AtmosOption<String> lensVignetteColor;
-    /** Test only (file): where the lens composite stops (0 = runs in full). */
 
     private LumisConfig() {
     }
@@ -170,8 +171,8 @@ public final class LumisConfig {
                         + "map of the world around you, rebuilt only when the sun or the camera moved. Needs sun shading. "
                         + "Overhangs shade straight down; distant LODs get their shadows from \"Shadows on distant terrain\".");
         shadowQuality = config.choice("quality", SunShadows.Quality.MEDIUM, ChangeTier.LIVE, "Shadow distance",
-                "LOW: about 110 blocks, 1 MB of video memory. MEDIUM: about 240 blocks, 5 MB. "
-                        + "HIGH: about 490 blocks, 20 MB, and smoother motion at sunrise and sunset.");
+                "LOW: about 110 blocks, 1.5 MB of video memory. MEDIUM: about 240 blocks, 6 MB. "
+                        + "HIGH: about 490 blocks, 24 MB, and smoother motion at sunrise and sunset.");
         config.group("sun", "Sun");
         // 0.15.11: a heading of their own (they sat under "Entities" in 0.15.10).
         config.subheading("sun_shadows", "Shadows and light shafts");
@@ -232,6 +233,9 @@ public final class LumisConfig {
         config.group("light_shafts", "Light shafts");
         shaftMist = config.percent("mist", 0.3, 0.0, 1.0, ChangeTier.LIVE, "Mist",
                 "How thick the air is: more mist makes beams fuller and veils distant terrain.");
+        shaftRainMist = config.percent("mist_in_rain", 0.5, 0.0, 1.5, ChangeTier.LIVE, "Mist in rain",
+                "How much rain thickens the mist: in full rain twice at 50%, three times at 100%, not at all at 0%. "
+                        + "With Stratos a drizzle adds less than a downpour.");
         shaftDistance = config.slider("distance", 128, 64, 256, 16, ChangeTier.LIVE, "Light shaft distance",
                 "How far from you beams are traced, in blocks (also limited by the shadow distance).");
         shaftAnisotropy = config.percent("forward_scatter", 0.75, 0.0, 0.95, ChangeTier.LIVE, "Glow towards the sun",

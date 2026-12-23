@@ -94,6 +94,7 @@ public final class LensEffects {
                 .register();
         PostPasses.register(feature, PostPasses.Stage.AFTER_WEATHER, 70, "lumis_lens_prepare", LensEffects::prepare);
         PostPasses.register(feature, PostPasses.Stage.FINAL, 50, "lumis_lens", LensEffects::composite);
+        com.solarbiscuit.atmosphera.lib.client.AtmosClient.onLeaveLevel(LensEffects::leaveLevel);
     }
 
     /**
@@ -105,6 +106,13 @@ public final class LensEffects {
             return;
         }
         if (feature.isActive()) {
+            // 0.18.0 (B-024): the bloom levels only while bloom is on, the sun's visibility while bloom or flare is.
+            if (bloom() <= 0f) {
+                releaseChain();
+                if (flare() <= 0f) {
+                    releaseSun();
+                }
+            }
             // 0.14.4: the scene copy is only for grading.
             if (source != null && !grading(vibrance(), vignette())) {
                 source.release();
@@ -112,19 +120,40 @@ public final class LensEffects {
             }
             return;
         }
-        if (sunVis != null) {
-            sunVis.release();
-            sunVis = null;
-            for (int i = 0; i < LEVELS; i++) {
+        releaseAll();
+    }
+
+    private static void releaseChain() {
+        for (int i = 0; i < LEVELS; i++) {
+            if (CHAIN[i] != null) {
                 CHAIN[i].release();
                 CHAIN[i] = null;
             }
         }
+    }
+
+    private static void releaseSun() {
+        if (sunVis != null) {
+            sunVis.release();
+            sunVis = null;
+        }
+        prepared = false;
+    }
+
+    private static void releaseAll() {
+        releaseChain();
+        releaseSun();
         if (source != null) {
             source.release();
             source = null;
         }
-        prepared = false;
+    }
+
+    /** 0.18.0: the targets are freed on the way out of a level (they stayed allocated at the title screen). */
+    private static void leaveLevel() {
+        if (!Lumis.stopping) {
+            releaseAll();
+        }
     }
 
     private static float bloom() {
@@ -163,7 +192,8 @@ public final class LensEffects {
     private static void prepare(PostPasses.Context ctx) {
         prepared = false;
         Minecraft mc = Minecraft.getInstance();
-        if (mc.level == null || failed || Lumis.stopping || Minecraft.useShaderTransparency()) {
+        if (mc.level == null || failed || Lumis.stopping || Minecraft.useShaderTransparency()
+                || com.solarbiscuit.atmosphera.lib.client.AtmosClient.leaving(mc.level)) {
             return;
         }
         float bloom = bloom();
@@ -196,15 +226,15 @@ public final class LensEffects {
 
         if (sunVis == null) {
             sunVis = RenderTargets.create("Lumis lens sun", 1 << 16, GL30C.GL_R16F, false);
-            for (int i = 0; i < LEVELS; i++) {
-                CHAIN[i] = RenderTargets.create("Lumis bloom 1/" + (2 << i), 2 << i, GL30C.GL_R11F_G11F_B10F, true);
-            }
         }
         if (!sunVis.ensure(scene)) {
             return;
         }
-        for (RenderTargets.Target level : CHAIN) {
-            if (!level.ensure(scene)) {
+        for (int i = 0; i < LEVELS && bloom > 0f; i++) {
+            if (CHAIN[i] == null) {
+                CHAIN[i] = RenderTargets.create("Lumis bloom 1/" + (2 << i), 2 << i, GL30C.GL_R11F_G11F_B10F, true);
+            }
+            if (!CHAIN[i].ensure(scene)) {
                 return;
             }
         }
@@ -311,11 +341,12 @@ public final class LensEffects {
 
     private static void composite(PostPasses.Context ctx) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.level == null || failed || Lumis.stopping || Minecraft.useShaderTransparency()) {
+        if (mc.level == null || failed || Lumis.stopping || Minecraft.useShaderTransparency()
+                || com.solarbiscuit.atmosphera.lib.client.AtmosClient.leaving(mc.level)) {
             return;
         }
         boolean lensReady = prepared && preparedFrame == com.solarbiscuit.atmosphera.lib.client.AtmosClient.frame();
-        float bloom = lensReady ? bloom() : 0f;
+        float bloom = lensReady && CHAIN[0] != null ? bloom() : 0f; // no levels: bloom was off in prepare()
         float flare = lensReady && flareFade > 0f ? flare() : 0f;
         float vibrance = vibrance();
         float vignette = vignette();
@@ -361,9 +392,9 @@ public final class LensEffects {
             // 0.11.2: samplers the shader does not read this frame get a 1x1 black texture, never texture 0 (no
             // texture). The AMD driver crash of 2026-11 was the frame block's explicit binding (lib 0.9.3), not this.
             GL13C.glActiveTexture(GL13C.GL_TEXTURE12);
-            GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, lensReady ? sunVis.texture() : blank());
+            GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, lensReady && sunVis != null ? sunVis.texture() : blank());
             GL13C.glActiveTexture(GL13C.GL_TEXTURE13);
-            GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, lensReady ? CHAIN[0].texture() : blank());
+            GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, bloom > 0f ? CHAIN[0].texture() : blank());
             GL13C.glActiveTexture(GL13C.GL_TEXTURE14);
             GlCalls.bindTexture(GL11C.GL_TEXTURE_2D, grading ? source.texture() : blank());
             GlCalls.useProgram(compositeProgram);
@@ -439,6 +470,7 @@ public final class LensEffects {
         upProgram = program("Lumis bloom up", header + LensGlsl.UP);
         compositeProgram = program("Lumis lens composite", header + LensGlsl.COMPOSITE);
         if (sunVisProgram == 0 || brightProgram == 0 || downProgram == 0 || upProgram == 0 || compositeProgram == 0) {
+            reloadShaders(); // 0.18.0 (B-024): the ones that did compile
             failed = true;
             Lumis.LOGGER.error("Lens effects are off: a shader did not compile (see above).");
             return false;

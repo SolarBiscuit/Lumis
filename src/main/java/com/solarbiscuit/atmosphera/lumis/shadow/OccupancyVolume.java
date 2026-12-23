@@ -86,7 +86,7 @@ public final class OccupancyVolume {
 
     private static int texture;
     private static boolean running;
-    private static ClientLevel runningLevel;
+    private static ClientLevel runningLevel; // changes of other levels are left out in the mixins (0.18.0, B-012)
     /** Section key held by each slot (Long.MIN_VALUE: none). */
     private static final long[] SLOT_KEY = new long[SLOTS];
     /** Window origin (sections) and the camera section it was set for. */
@@ -146,7 +146,7 @@ public final class OccupancyVolume {
         Arrays.fill(SLOT_KEY, Long.MIN_VALUE);
         Arrays.fill(SLOT_BOX, -1);
         MinecraftForge.EVENT_BUS.addListener((ChunkEvent.Load e) -> {
-            if (running && e.getLevel().isClientSide() && e.getChunk() instanceof LevelChunk chunk) {
+            if (running && e.getLevel() == runningLevel && e.getChunk() instanceof LevelChunk chunk) {
                 queueChunk(chunk.getPos().x, chunk.getPos().z);
             }
         });
@@ -676,6 +676,16 @@ public final class OccupancyVolume {
         QUEUE.clear();
         Arrays.fill(SLOT_KEY, Long.MIN_VALUE);
         windowFor = Long.MIN_VALUE;
+        // 0.18.0 (B-025): the upload buffers too (create() makes them again).
+        if (upload != null) {
+            NativeMemory.free(upload);
+            upload = null;
+            uploadInts = null;
+        }
+        if (tintUpload != null) {
+            NativeMemory.free(tintUpload);
+            tintUpload = null;
+        }
     }
 
     /** For /lumis status. */
