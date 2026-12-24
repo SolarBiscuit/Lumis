@@ -12,6 +12,7 @@ import com.solarbiscuit.atmosphera.lib.gpu.GpuTimers;
 import com.solarbiscuit.atmosphera.lib.gpu.PostPasses;
 import com.solarbiscuit.atmosphera.lib.gpu.RenderTargets;
 import com.solarbiscuit.atmosphera.lib.world.SkySource;
+import com.solarbiscuit.atmosphera.lib.world.SunLook;
 import com.solarbiscuit.atmosphera.lumis.Lumis;
 import com.solarbiscuit.atmosphera.lumis.LumisConfig;
 import com.solarbiscuit.atmosphera.lumis.atmosphere.SkyCover;
@@ -51,6 +52,8 @@ public final class LensEffects {
     /** Sun core in the bright pass: radius (fraction of the screen height, for a sun of 100%) and gain. */
     private static final float SUN_CORE = 0.035f;
     private static final float SUN_CORE_GAIN = 0.6f;
+    /** 0.19.0: the sun's own light is in the sky now; this is only what spills over hills and leaves before it. */
+    private static final float SPILL_GAIN = 0.35f;
     /** Disc around the sun whose open-sky share gives its visibility (fraction of the screen height, for a sun of 100%). */
     private static final float SUN_DISC = 0.02f;
     /** The angular radius (radians) of a sky mod's sun at 100%: Atmosphera's 0.75 degrees, the lib's value for an unknown one. */
@@ -286,13 +289,15 @@ public final class LensEffects {
             GL20C.glUniform4f(uBright[3], lerp(LumisConfig.lensBloomNightThreshold.get().floatValue(),
                     LumisConfig.lensBloomThreshold.get().floatValue(), day), KNEE, 1f,
                     com.solarbiscuit.atmosphera.lumis.color.ColoredLight.glowAvailable() ? 1f : 0f);
-            GL20C.glUniform4f(uBright[4], sunU, sunV, aspect, SUN_CORE * sunScale);
-            float core = flareFade * SUN_CORE_GAIN;
-            // 0.16.1 LR-4: a gold bloom core under the white-gold disc: the limb color of OH-SHINY-SUN-STUDY.md
-            // (1, 0.80, 0.50) times the sun color. 0.17.0: the sun color alone with the golden sun off (0.15.12).
-            boolean gold = SunModel.goldenSun;
-            GL20C.glUniform4f(uBright[5], SunModel.SUN[0] * core, SunModel.SUN[1] * core * (gold ? 0.80f : 1f),
-                    SunModel.SUN[2] * core * (gold ? 0.50f : 1f), core > 0f ? SUN_CORE * Math.min(1f, sunScale) : 0f);
+            // 0.19.0: the light spilled does not depend on how large the disc is drawn, only the classic sun's did.
+            boolean classic = SunLook.style() == SunLook.Style.CLASSIC;
+            float coreScale = classic ? sunScale : 1f;
+            GL20C.glUniform4f(uBright[4], sunU, sunV, aspect, SUN_CORE * coreScale);
+            float core = classic ? flareFade * SUN_CORE_GAIN : flareFade * SPILL_GAIN * Math.min(SunLook.glare(), 2f);
+            // 0.19.0: the drawn sun's color (it was the sunlight's, times a fixed gold).
+            GL20C.glUniform4f(uBright[5], (classic ? SunModel.SUN[0] : SunLook.tint(0)) * core,
+                    (classic ? SunModel.SUN[1] : SunLook.tint(1)) * core, (classic ? SunModel.SUN[2] : SunLook.tint(2)) * core,
+                    core > 0f ? SUN_CORE * Math.min(1f, coreScale) : 0f);
             // 0.16.1 VU-9: the light color volume on unit 15 and the screen-to-world matrix; u_Knee.w says it is bound,
             // so the shader never samples an empty unit (0.11.2).
             if (com.solarbiscuit.atmosphera.lumis.color.ColoredLight.glowAvailable()) {
@@ -416,8 +421,9 @@ public final class LensEffects {
             GL20C.glUniform4f(uComposite[3], bloom * BLOOM_GAIN, flare, 0f, 0f);
             float aspect = scene.width() / (float) Math.max(1, scene.height());
             GL20C.glUniform4f(uComposite[4], sunU, sunV, aspect, flareFade);
-            // w: 1 = the golden sun's glow (0.17.0).
-            GL20C.glUniform4f(uComposite[5], SunModel.SUN[0], SunModel.SUN[1], SunModel.SUN[2], SunModel.goldenSun ? 1f : 0f);
+            // w: 1 = no glow at the sun, which has its own light (0.19.0; it was the golden sun's shape of that glow).
+            GL20C.glUniform4f(uComposite[5], SunModel.SUN[0], SunModel.SUN[1], SunModel.SUN[2],
+                    SunLook.style() == SunLook.Style.CLASSIC ? 0f : 1f);
             GL20C.glUniform4f(uComposite[6], vibrance, vignette, LumisConfig.lensVignetteSize.get().floatValue(), 0f);
             int tint = vignetteRgb();
             GL20C.glUniform4f(uComposite[7], (tint >> 16 & 255) / 255f, (tint >> 8 & 255) / 255f, (tint & 255) / 255f, 0f);

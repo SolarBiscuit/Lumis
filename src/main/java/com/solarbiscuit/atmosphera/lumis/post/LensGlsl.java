@@ -163,7 +163,7 @@ final class LensGlsl {
             uniform sampler2D u_SunVis;
             uniform vec4 u_Mix;     // x: bloom strength (0 off), y: flare strength (0 off)
             uniform vec4 u_Sun;     // xy: sun position (0..1 screen), z: width / height, w: flare fade (edge, horizon, cover)
-            uniform vec4 u_SunCol;  // rgb: sun colour (luminance 1), w: 1 = golden sun (0.17.0)
+            uniform vec4 u_SunCol;  // rgb: sun colour (luminance 1), w: 1 = no glow at the sun, it has its own light (0.19.0)
             uniform vec4 u_Grade;   // x: vibrance (-1..1, 0 neutral), y: vignette strength (0 off), z: vignette size
             uniform vec4 u_Vignette; // rgb: vignette colour (0.8.4; black = the 0.8.0 darkening)
             uniform vec4 u_Size;    // xy: scene size in pixels, z: 1 = write the light only (hardware blend), w: vertical field of view (radians)
@@ -177,24 +177,24 @@ final class LensGlsl {
 
             vec3 lumis_flare(vec2 uv) {
                 vec2 asp = vec2(u_Sun.z, 1.0);
-                vec2 toCentre = vec2(0.5) - u_Sun.xy;
+                vec2 toCenter = vec2(0.5) - u_Sun.xy;
                 vec3 acc = vec3(0.0);
+                // 0.19.0: looked straight at, all ghosts would lie on the sun, as a flat disc in front of it.
+                float apart = mix(1.0, smoothstep(0.10, 0.30, length(toCenter * asp)), u_SunCol.w);
                 // Ghosts: position along sun -> mirror point (t), radius (height fraction), strength, colour.
-                acc += vec3(1.00, 0.62, 0.30) * 0.050 * lumis_disc(length((uv - (u_Sun.xy + toCentre * 0.45)) * asp), 0.035);
-                acc += vec3(0.35, 0.85, 0.75) * 0.035 * lumis_disc(length((uv - (u_Sun.xy + toCentre * 0.80)) * asp), 0.060);
-                acc += vec3(0.65, 0.45, 1.00) * 0.030 * lumis_disc(length((uv - (u_Sun.xy + toCentre * 1.20)) * asp), 0.020);
-                acc += vec3(0.85, 1.00, 0.40) * 0.025 * lumis_disc(length((uv - (u_Sun.xy + toCentre * 1.55)) * asp), 0.090);
-                acc += vec3(1.00, 0.45, 0.55) * 0.040 * lumis_disc(length((uv - (u_Sun.xy + toCentre * 2.10)) * asp), 0.045);
+                acc += vec3(1.00, 0.62, 0.30) * 0.050 * lumis_disc(length((uv - (u_Sun.xy + toCenter * 0.45)) * asp), 0.035);
+                acc += vec3(0.35, 0.85, 0.75) * 0.035 * lumis_disc(length((uv - (u_Sun.xy + toCenter * 0.80)) * asp), 0.060);
+                acc += vec3(0.65, 0.45, 1.00) * 0.030 * lumis_disc(length((uv - (u_Sun.xy + toCenter * 1.20)) * asp), 0.020);
+                acc += vec3(0.85, 1.00, 0.40) * 0.025 * lumis_disc(length((uv - (u_Sun.xy + toCenter * 1.55)) * asp), 0.090);
+                acc += vec3(1.00, 0.45, 0.55) * 0.040 * lumis_disc(length((uv - (u_Sun.xy + toCenter * 2.10)) * asp), 0.045);
+                acc *= apart;
                 float ds = length((uv - u_Sun.xy) * asp);
                 // 0.17.0 (requested 2026-12-18): no halo ring (a thin red-to-blue ring at 0.31 of the screen height,
                 // since 0.8.0; LegacyCode/Lumis/0.16.2-halo/). It stayed round the sun whenever the sun was on screen.
                 // 0.14.1 (LR-1): only a small glow at the sun. The six spokes (a six-blade aperture) read as a
                 // sunburst artifact over the sky's sun.
-                // 0.16.1 LR-4: the glow of docs/Research/Lumis/OH-SHINY-SUN-STUDY.md, a Gaussian in the angle from the sun
-                // (sigma 0.067 rad), a bright core with no rim. 0.17.0: without the wide lobe (sigma 0.20 rad, 0.04),
-                // which made a permanent halo. Golden sun off: 0.15.12's exp(-28 d).
-                float a = ds * u_Size.w;
-                acc += vec3(u_SunCol.w > 0.5 ? exp(-a * a * 111.4) * 0.25 : exp(-ds * 28.0) * 0.25);
+                // 0.19.0: for the classic sun only: the others bring their light with them (lib ShaderLibrary.SUN).
+                acc += vec3(exp(-ds * 28.0) * 0.25 * (1.0 - u_SunCol.w));
                 // 0.8.3: three times the 0.8.0 strength (at 50% the flare changed the picture by 2/255).
                 return acc * u_SunCol.rgb * 3.0;
             }
@@ -214,17 +214,27 @@ final class LensGlsl {
                     }
                 }
                 light = clamp(light, 0.0, 1.0);
+                float clearSun = 0.0;
+                if (u_SunCol.w > 0.5 && u_Sun.w > 0.0) {
+                    // 0.19.0: a sun with its own light needs none of the lens's on top: spilled light is for the edges of what
+                    // covers it. Added to a clear sun it turned its colored rim white, laid over it, it turned the sun beige.
+                    vec2 ds = (uv - u_Sun.xy) * vec2(u_Sun.z, 1.0);
+                    float near = exp(-dot(ds, ds) * 60.0);
+                    float vis = texelFetch(u_SunVis, ivec2(0), 0).r;
+                    light *= 1.0 - near * smoothstep(0.55, 0.95, vis);
+                    clearSun = near * smoothstep(0.0, 0.15, vis);
+                }
                 // 0.16.1 VU-8: light + scene (1 - max(light)): the scene under a strong light is dimmed evenly instead of
                 // each channel on its own (0.15.12's screen blend), so an orange glow stays orange instead of washing to
                 // white. Never above 1 (each channel of the light is at most its largest).
-                float lightMax = max(light.r, max(light.g, light.b));
+                float lightMax = max(light.r, max(light.g, light.b)) * (1.0 - clearSun);
                 if (u_Size.z > 0.5) {
                     // Blended with (ONE, ONE_MINUS_SRC_ALPHA) and this alpha (LensEffects sets the blend).
                     o_Out = vec4(light, lightMax);
                     return;
                 }
                 vec3 c = texelFetch(u_Scene, px, 0).rgb;
-                c = light + c * (1.0 - lightMax);
+                c = min(light + c * (1.0 - lightMax), vec3(1.0));
                 if (u_Grade.x != 0.0) {
                     float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
                     float sat = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));

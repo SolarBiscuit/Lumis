@@ -698,7 +698,11 @@ final class ShaftGlsl {
                 }
                 // Soft add: light x sqrt(headroom), never more than a share of the headroom. A mid tone at 0.35 keeps
                 // about 80% of the light; a cloud at 0.92 gets at most +0.05; white stays white (the sun's disc).
-                vec3 dimmed = texelFetch(u_Scene, px, 0).rgb * t;
+                vec3 scene = texelFetch(u_Scene, px, 0).rgb;
+                // 0.19.3: a white sky pixel is the sun, eight times brighter than the picture can say: thin mist dims nothing one
+                // could see there (it turned the sun's core light gray), thick mist does.
+                float hot = farD >= 5e4 ? smoothstep(0.97, 1.0, min(scene.r, min(scene.g, scene.b))) : 0.0;
+                vec3 dimmed = min(scene * (t * (1.0 + 7.0 * hot)), max(scene, vec3(t)));
                 vec3 head = max(1.0 - dimmed, 0.0);
                 vec3 add = min((v.rgb + ambient) * sqrt(head), head * u_Tone.x);
                 o_Out = vec4(dimmed + add, 1.0);

@@ -29,8 +29,11 @@ public final class LumisConfig {
     public static AtmosOption<Double> moonShadowSoftness;
     public static AtmosOption<Double> moonShaftStrength;
     public static AtmosOption<Boolean> lodShading;
-    /** 0.17.0: the golden sun of 0.16.1 (on) or the earlier white sun (off), in every mod that draws the sun. */
-    public static AtmosOption<Boolean> goldenSun;
+    /** 0.19.0: how every mod of the family draws the sun (lib SunLook); until 0.18.7 the switch golden_sun. */
+    public static AtmosOption<com.solarbiscuit.atmosphera.lib.world.SunLook.Style> sunStyle;
+    public static AtmosOption<Double> sunBrightness;
+    public static AtmosOption<Double> sunGlare;
+    public static AtmosOption<Boolean> sunAdapt;
     public static AtmosConfig.FeatureSwitch entityLight;
     public static AtmosOption<Double> entityStrength;
     public static AtmosConfig.FeatureSwitch shadows;
@@ -148,12 +151,18 @@ public final class LumisConfig {
                 "The same shading on distant LOD terrain (NeoVoxy or Distant Horizons), so there is no lighting step "
                         + "where the LODs begin. "
                         + "Costs about 0.07 ms of GPU time at 1440p on a fast card (more than the shading nearby).");
-        // 0.17.0 (requested 2026-12-18): one switch for the sun's whole look. The library passes it on, so Atmosphera's
-        // disc and glow and Torrente's reflection follow it too.
-        goldenSun = config.toggle("golden_sun", true, ChangeTier.LIVE, "Golden sun",
-                "A white-gold sun with a gold edge, a soft gold glow and a gold reflection on water and wet ground. Off: "
-                        + "the earlier white sun. Also changes the sun drawn by Atmosphera and its reflection in Torrente's "
-                        + "water.");
+        // 0.19.0: the sun's whole look (it was the switch golden_sun, 0.17.0). The library passes it on (SunLook), so the sun
+        // of Atmosphera's sky, the lens and the reflection in Torrente's water agree.
+        sunStyle = config.choice("style", com.solarbiscuit.atmosphera.lib.world.SunLook.Style.RADIANT, ChangeTier.LIVE, "Sun style",
+                "Radiant: white-hot, with light round it that turns gold and peach as the sun sinks. Golden: gold light at any "
+                        + "hour. Resource pack: the pack's own sun, bright, with that light round it. Classic: the flat disc of "
+                        + "earlier versions. Also the sun of Atmosphera's sky and its reflection in Torrente's water.");
+        sunBrightness = config.percent("brightness", 1.0, 0.0, 2.0, ChangeTier.LIVE, "Sun brightness",
+                "How far above white the sun shines. Not for Classic.");
+        sunGlare = config.percent("glare", 1.0, 0.0, 2.0, ChangeTier.LIVE, "Sun glare",
+                "The light close round the sun. 0 leaves only the disc. Not for Classic.");
+        sunAdapt = config.toggle("adapt", false, ChangeTier.LIVE, "Eyes adapt to the sun",
+                "The glare closes in while you look at the sun and opens again when you look away.");
         config.subheading("entity_light", "Entities");
         entityLight = config.featureSwitch("entity_light", true, "Entity sun light",
                 "Mobs, players and block entities are lit from the sun's side instead of vanilla's fixed directions.");

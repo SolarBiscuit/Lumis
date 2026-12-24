@@ -1,5 +1,6 @@
 package com.solarbiscuit.atmosphera.lumis.sun;
 
+import com.solarbiscuit.atmosphera.lib.world.SunLook;
 import com.solarbiscuit.atmosphera.lumis.LumisConfig;
 import com.solarbiscuit.atmosphera.lumis.lightmap.DimensionProfiles;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -38,14 +39,16 @@ public final class SunModel {
     private static final float[] SKY_SUN = new float[3];
     /** 0.11.1: light a sky event adds to the night (the lib's SkySource.nightLight: Atmosphera's nebulae). */
     private static final float[] NIGHT_LIGHT = new float[3];
-    /** 0.17.0: the "Golden sun" option this frame (also in the lib's SkySource, for Atmosphera and Torrente). */
-    public static boolean goldenSun = true;
+    /** 0.17.0: the sun style "Golden" this frame (also in the lib's SkySource, for older versions of the other mods). */
+    public static boolean goldenSun;
 
     private SunModel() {
     }
 
     public static void update(ClientLevel level, float partial) {
-        goldenSun = com.solarbiscuit.atmosphera.lumis.LumisConfig.goldenSun.get();
+        var style = LumisConfig.sunStyle.get();
+        SunLook.options(style, LumisConfig.sunBrightness.get(), LumisConfig.sunGlare.get(), LumisConfig.sunAdapt.get());
+        goldenSun = style == SunLook.Style.GOLDEN;
         com.solarbiscuit.atmosphera.lib.world.SkySource.setGoldenSun(goldenSun);
         DimensionProfiles.Profile profile = DimensionProfiles.get(level);
         // Lumis 0.7.0: the lib's sun source (audit BUG-08): Nuit's drawn sun when a skybox rotates it, else vanilla's

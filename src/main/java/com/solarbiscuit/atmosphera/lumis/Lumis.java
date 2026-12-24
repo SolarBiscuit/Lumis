@@ -44,12 +44,14 @@ public final class Lumis {
         SunShadows.register();
         com.solarbiscuit.atmosphera.lumis.shadow.OccupancyVolume.register();
         com.solarbiscuit.atmosphera.lumis.glow.OreGlow.register();
+        com.solarbiscuit.atmosphera.lumis.sun.SunPass.register();
         LightShafts.register();
         com.solarbiscuit.atmosphera.lumis.color.ColoredLight.register();
         com.solarbiscuit.atmosphera.lumis.weather.WetSheen.register();
         com.solarbiscuit.atmosphera.lumis.post.LensEffects.register();
         // 0.10.9: /atmosphera reload shaders (and the reload key) rebuilds Lumis's post-pass programs too.
         com.solarbiscuit.atmosphera.lib.options.AtmosReload.register(MOD_ID, () -> {
+            com.solarbiscuit.atmosphera.lumis.sun.SunPass.release();
             LightShafts.reloadShaders();
             com.solarbiscuit.atmosphera.lumis.post.LensEffects.reloadShaders();
             com.solarbiscuit.atmosphera.lumis.shadow.FarShadows.reloadShaders();
