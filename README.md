@@ -14,6 +14,7 @@ Lumis is the light mod of the [Atmosphera](https://github.com/SolarBiscuit/Atmos
 
 - **Colored lightmap.** Warm block light with a per-dimension Kelvin color, and a time-of-day sky tint. Dimension profiles live in `config/Atmosphera/lumis-dimensions.json` (the Nether is warm and sunless, the End is cool and sunless).
 - **Per-emitter color.** Every light source has its own hue, held in a 3D volume around the camera. Light does not color through walls, and neighboring lights blend smoothly instead of meeting at a seam.
+- **Light color styles.** Natural, Vivid (the default) or Fantasy, and an optional slow flicker of firelight.
 - **Far color.** A coarse second volume colors terrain between the near volume and the render distance, on Embeddium-based renderers and on NeoVoxy LODs.
 - **Held and dropped lights.** Lantern and torch color follows the player's hands and dropped items, through CheapLighting's dynamic light sources.
 - **Tinted entities and particles.** Mobs, armor and first-person arms take the color of the light they stand in, on Embeddium's fast vertex path, and particles are tinted from the same data.
@@ -39,6 +40,7 @@ Lumis is the light mod of the [Atmosphera](https://github.com/SolarBiscuit/Atmos
 - **Underwater shafts.** Beams in water with the water's density and absorption color, modulated by Torrente's caustics.
 - **Mist in rain.** Rain thickens the mist, from not at all to four times (0-150 %, default 50 %: twice); with Stratos a drizzle adds less than a downpour.
 - **Fog hand-over.** Mist and a two-layer fog tail continue over LODs as one fog.
+- **A real sun.** White-hot, with light round it that is near white at noon and gold at sunset. Styles Radiant, Golden, Resource pack and Classic, on Atmosphera's sky, a skybox's or vanilla's.
 - **Bloom** from the sun core, emissive pixels and other known-bright sources.
 - **Wet sheen.** In rain, surfaces open to the sky darken a little and gain a sun and sky specular.
 
