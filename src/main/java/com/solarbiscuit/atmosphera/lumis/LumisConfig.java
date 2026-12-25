@@ -70,6 +70,8 @@ public final class LumisConfig {
     public static AtmosOption<LightShafts.UnderwaterMode> shaftUnderwaterMode;
     public static AtmosConfig.FeatureSwitch coloredLight;
     public static AtmosOption<com.solarbiscuit.atmosphera.lumis.color.ColoredLight.Quality> colorQuality;
+    public static AtmosOption<com.solarbiscuit.atmosphera.lumis.color.LightStyle> colorStyle;
+    public static AtmosOption<Double> colorFlicker;
     public static AtmosOption<Double> colorStrength;
     public static AtmosOption<Double> colorSaturation;
     public static AtmosOption<Boolean> colorDarkOn;
@@ -296,6 +298,11 @@ public final class LumisConfig {
                 ChangeTier.LIVE, "Coloured light range",
                 "How far around you light is coloured. LOW: about 25 blocks (1 MB of video memory). MEDIUM: about 50 "
                         + "blocks (8 MB). HIGH: about 100 blocks across, 50 up and down (32 MB).");
+        // 0.20.0: before strength and saturation, which go on top of it.
+        colorStyle = config.choice("style", com.solarbiscuit.atmosphera.lumis.color.LightStyle.VIVID, ChangeTier.LIVE, "Light color style",
+                "Natural: by temperature, embers deeper than torches, lamps near white, soft dyes. Vivid: the look so far. Fantasy: "
+                        + "amber fires and rich color. The light stays as bright in each, and colors from resource packs stay as they "
+                        + "are. A change rebuilds distant LODs once.");
         colorStrength = config.percent("strength", 1.0, 0.0, 1.5, ChangeTier.LIVE, "Light colour strength",
                 "How strongly coloured light tints what it falls on.");
         colorSaturation = config.percent("saturation", 1.0, 0.0, 2.0, ChangeTier.LIVE, "Light colour saturation",
@@ -308,6 +315,8 @@ public final class LumisConfig {
         colorEdgeFade = config.percent("edge_fade", 0.7, 0.0, 1.0, ChangeTier.LIVE, "Light colour edge fade",
                 "How much the colour of a light fades where its light runs out: at the edge of a soul torch's reach the "
                         + "light is pale instead of fully blue. 0 keeps the full colour to the last light level.");
+        colorFlicker = config.percent("flicker", 0.0, 0.0, 1.0, ChangeTier.LIVE, "Firelight flicker",
+                "Warm light nearby (of torches, fires, lava and lamps of such a color) wavers slowly, as a fire's does. 0% is off.");
         colorParticles = config.toggle("particles", true, ChangeTier.LIVE, "Coloured particles",
                 "Smoke, dust and other particles take the colour of the light they drift through (flames and other "
                         + "particles that give light keep their own colour).");

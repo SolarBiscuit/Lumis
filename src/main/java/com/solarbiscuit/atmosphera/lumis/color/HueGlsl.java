@@ -66,6 +66,19 @@ final class HueGlsl {
             float lumis_edge(float level) {
                 return 1.0 - lumis_HueEdge.x * (1.0 - smoothstep(0.0, lumis_HueEdge.y, level));
             }
+            // 0.20.0: how much brighter or darker firelight is now (1 = as ever; lumis_HueEdge.z: strength). Warm light only, near the
+            // camera, out of step from place to place. ColoredLightFlicker is the same on the CPU. The rates are whole cycles an hour and
+            // the steps whole cycles per 4096 blocks, so neither the clock's wrap nor the camera position's shows.
+            float lumis_fire(vec3 rel, vec3 tint) {
+                float d2 = dot(rel, rel);
+                if (lumis_HueEdge.z <= 0.0 || d2 > 9216.0) {
+                    return 1.0;
+                }
+                float at = dot(rel + atmos_CameraPos.xyz, vec3(38.0, 29.0, 45.0)) * 0.0015339808;
+                float t = atmos_Time.y * 0.0017453293;
+                float wave = sin(t * 4010.0 + at) * 0.5 + sin(t * 6473.0 + at * 2.0) * 0.3 + sin(t * 1290.0 - at) * 0.2;
+                return 1.0 + 0.25 * lumis_HueEdge.z * wave * smoothstep(-0.1, 0.1, tint.r - tint.b) * (1.0 - smoothstep(2304.0, 9216.0, d2));
+            }
             // Light colour at a camera-relative cell position: rgb tint (luminance 1, lower where dark light reaches)
             // and how much of it applies.
             vec4 lumis_lightTint(sampler3D volume, vec3 rel) {
@@ -159,6 +172,7 @@ final class HueGlsl {
                         vec4 lumisT = lumis_lightTintFar(lumis_Hue, lumis_HueFarTex, v_AtmosRelPos + atmos_FaceNormal * 0.5);
                         // 0.17.2 (A-001): the weight reaches 1.5 at 150 % strength, which pushed a weak channel below 0
                         diffuseColor.rgb *= max(mix(vec3(1.0), lumisT.rgb, lumis_vBlockShare * lumis_HueMix.z * lumisT.a), vec3(0.0));
+                        diffuseColor.rgb *= mix(1.0, lumis_fire(v_AtmosRelPos, lumisT.rgb), lumis_vBlockShare * lumisT.a);
                     }
                 }
             """;

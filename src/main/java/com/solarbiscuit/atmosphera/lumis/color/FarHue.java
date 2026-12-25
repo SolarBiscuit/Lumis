@@ -25,7 +25,7 @@ import java.util.concurrent.Executors;
  * (NeoVoxy API 3, {@link VoxyBridge.LodEmitters}). Lumis has no block data out there; NeoVoxy's storage does.
  * <p>
  * Each emitter splats its colour into the cells its light reaches, weighted by the light it leaves there
- * ({@code level − distance}, from the cell's nearest point); no occlusion (16-block cells are far coarser than walls).
+ * ({@code level − distance}, from the cell's nearest point; {@link FarCells} since 0.20.0); no occlusion (16-block cells are far coarser than walls).
  * The LOD shader samples it where the near volume has nothing, and tints the block-lit share of the LOD's own stored
  * light, so only lit voxels change. The window is whole bricks (16 cells, 256 blocks) centred on the brick boundary
  * nearest the camera. Bricks are computed on the {@code lumis-far} worker when they enter the window or when a report
@@ -43,7 +43,7 @@ final class FarHue {
     private static final int REPORT_BUDGET = 256;
     private static final int UPLOAD_BUDGET = 8;
 
-    private record Report(int lod, int sx, int sy, int sz, int[] emitters) {
+    private record Report(int lod, int sx, int sy, int sz, FarCells emitters) {
     }
 
     private record Result(int slot, int generation, byte[] rgba) {
@@ -58,20 +58,23 @@ final class FarHue {
     private static final ConcurrentLinkedQueue<Result> RESULTS = new ConcurrentLinkedQueue<>();
     /** Brick buffers returned after upload (render thread offers, the worker takes); never full in practice. */
     private static final java.util.concurrent.ArrayBlockingQueue<byte[]> FREE_OUT = new java.util.concurrent.ArrayBlockingQueue<>(64);
-    private static final int[] NO_EMITTERS = new int[0];
-    /** Per LOD section: its emitters in world space, {x, y, z, level << 16 | chroma} each. */
-    private static final Long2ObjectOpenHashMap<int[]> SECTIONS = new Long2ObjectOpenHashMap<>();
+    private static final FarCells NO_EMITTERS = new FarCells(new int[0]);
+    /** Per LOD section: its emitters and what they add to the cells. */
+    private static final Long2ObjectOpenHashMap<FarCells> SECTIONS = new Long2ObjectOpenHashMap<>();
     /** Per brick: the sections whose emitters reach it. */
     private static final Long2ObjectOpenHashMap<LongOpenHashSet> BRICK_SECTIONS = new Long2ObjectOpenHashMap<>();
     private static final LongLinkedOpenHashSet DIRTY = new LongLinkedOpenHashSet();
     /** 0.14.0 (TA-13.1): bricks handed to the worker and not yet back. */
     private static final java.util.concurrent.atomic.AtomicInteger IN_FLIGHT = new java.util.concurrent.atomic.AtomicInteger();
     private static final int MAX_IN_FLIGHT = 32;
+    /** 0.20.0: a brick whose sections keep arriving is worked out at most this often. */
+    private static final long REST_NANOS = 250_000_000L;
 
     private static ExecutorService worker;
     private static int texture;
     private static long[] owner;
     private static int[] generation;
+    private static long[] scheduledAt;
     private static boolean[] nonZero;
     private static int nextGeneration;
     private static int centreX = Integer.MIN_VALUE;
@@ -137,7 +140,7 @@ final class FarHue {
                     }
                 }
                 // The array is the section's stored emitter list (kept until the next report replaces it).
-                int[] world = count == 0 ? NO_EMITTERS : new int[count * 4];
+                int[] world = new int[count * 4];
                 for (int i = 0; i < count; i++) {
                     long e = emitters[i];
                     int index = (int) (e & 0x7FFF);
@@ -147,7 +150,7 @@ final class FarHue {
                     world[i * 4 + 2] = oz + ((index >>> 5) & 31) * voxel + voxel / 2;
                     world[i * 4 + 3] = word;
                 }
-                REPORTS.offer(sectionKey(lod, sx, sy, sz), new Report(lod, sx, sy, sz, world));
+                REPORTS.offer(sectionKey(lod, sx, sy, sz), new Report(lod, sx, sy, sz, count == 0 ? NO_EMITTERS : new FarCells(world)));
             }
 
             @Override
@@ -170,6 +173,7 @@ final class FarHue {
         owner = new long[slots];
         java.util.Arrays.fill(owner, Long.MIN_VALUE);
         generation = new int[slots];
+        scheduledAt = new long[slots];
         nonZero = new boolean[slots];
         texture = GpuResources.texture("Lumis far light colour");
         int previousUnit = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
@@ -279,7 +283,8 @@ final class FarHue {
         }
         int scheduled = 0;
         // 0.14.0 (TA-13.1): at most MAX_IN_FLIGHT bricks wait on the worker (a moving camera queued hundreds).
-        while (!DIRTY.isEmpty() && scheduled < 16 && IN_FLIGHT.get() < MAX_IN_FLIGHT) {
+        long now = System.nanoTime();
+        for (int left = DIRTY.size(); left > 0 && scheduled < 16 && IN_FLIGHT.get() < MAX_IN_FLIGHT; left--) {
             long key = DIRTY.removeFirstLong();
             int bx = (int) (key << 0 >> 42);
             int by = (int) (key << 22 >> 44);
@@ -287,6 +292,12 @@ final class FarHue {
             if (!inWindow(bx, by, bz)) {
                 continue;
             }
+            int slot = slot(bx, by, bz);
+            if (owner[slot] == key && now - scheduledAt[slot] < REST_NANOS) {
+                DIRTY.add(key); // to the end: later this quarter second, with what else arrives for it
+                continue;
+            }
+            scheduledAt[slot] = now;
             schedule(key, bx, by, bz);
             scheduled++;
         }
@@ -335,8 +346,8 @@ final class FarHue {
         int n = 0;
         while (it.hasNext()) {
             var entry = it.next();
-            int[] e = entry.getValue();
-            if (e.length >= 4 && (Math.abs(e[0] - camX) > KEEP_BLOCKS || Math.abs(e[2] - camZ) > KEEP_BLOCKS)) {
+            FarCells e = entry.getValue();
+            if (Math.abs(e.minX - camX) > KEEP_BLOCKS || Math.abs(e.minZ - camZ) > KEEP_BLOCKS) {
                 if (drop == null) {
                     drop = new long[64];
                 } else if (n == drop.length) {
@@ -346,7 +357,7 @@ final class FarHue {
             }
         }
         for (int i = 0; i < n; i++) {
-            int[] old = SECTIONS.remove(drop[i]);
+            FarCells old = SECTIONS.remove(drop[i]);
             if (old != null) {
                 touch(drop[i], old, false);
             }
@@ -359,29 +370,23 @@ final class FarHue {
     /** A section's emitters replace its earlier ones; the bricks either touches are recomputed. */
     private static void apply(Report r) {
         long key = sectionKey(r.lod(), r.sx(), r.sy(), r.sz());
-        int[] old = r.emitters().length == 0 ? SECTIONS.remove(key) : SECTIONS.put(key, r.emitters());
+        // 0.20.0: meshed again with the same emitters: nothing changes.
+        if (!r.emitters().isEmpty() && r.emitters().same(SECTIONS.get(key))) {
+            return;
+        }
+        FarCells old = r.emitters().isEmpty() ? SECTIONS.remove(key) : SECTIONS.put(key, r.emitters());
         if (old != null) {
             touch(key, old, false);
         }
-        if (r.emitters().length != 0) {
+        if (!r.emitters().isEmpty()) {
             touch(key, r.emitters(), true);
         }
     }
 
-    private static void touch(long sectionKey, int[] e, boolean add) {
-        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
-        int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
-        for (int i = 0; i < e.length; i += 4) {
-            minX = Math.min(minX, e[i]);
-            maxX = Math.max(maxX, e[i]);
-            minY = Math.min(minY, e[i + 1]);
-            maxY = Math.max(maxY, e[i + 1]);
-            minZ = Math.min(minZ, e[i + 2]);
-            maxZ = Math.max(maxZ, e[i + 2]);
-        }
-        for (int by = Math.floorDiv(minY - 15, BRICK_BLOCKS); by <= Math.floorDiv(maxY + 15, BRICK_BLOCKS); by++) {
-            for (int bz = Math.floorDiv(minZ - 15, BRICK_BLOCKS); bz <= Math.floorDiv(maxZ + 15, BRICK_BLOCKS); bz++) {
-                for (int bx = Math.floorDiv(minX - 15, BRICK_BLOCKS); bx <= Math.floorDiv(maxX + 15, BRICK_BLOCKS); bx++) {
+    private static void touch(long sectionKey, FarCells e, boolean add) {
+        for (int by = Math.floorDiv(e.minY - 15, BRICK_BLOCKS); by <= Math.floorDiv(e.maxY + 15, BRICK_BLOCKS); by++) {
+            for (int bz = Math.floorDiv(e.minZ - 15, BRICK_BLOCKS); bz <= Math.floorDiv(e.maxZ + 15, BRICK_BLOCKS); bz++) {
+                for (int bx = Math.floorDiv(e.minX - 15, BRICK_BLOCKS); bx <= Math.floorDiv(e.maxX + 15, BRICK_BLOCKS); bx++) {
                     long brick = brickKey(bx, by, bz);
                     LongOpenHashSet set = BRICK_SECTIONS.get(brick);
                     if (add) {
@@ -424,16 +429,16 @@ final class FarHue {
             RESULTS.add(new Result(slot, gen, null));
             return;
         }
-        int[][] lists = new int[set.size()][];
+        FarCells[] lists = new FarCells[set.size()];
         int n = 0;
         // 0.13.8: nextLong (the for-each boxed every key through Iterator<Long>).
         for (it.unimi.dsi.fastutil.longs.LongIterator i = set.iterator(); i.hasNext(); ) {
-            int[] e = SECTIONS.get(i.nextLong());
+            FarCells e = SECTIONS.get(i.nextLong());
             if (e != null) {
                 lists[n++] = e;
             }
         }
-        int[][] use = java.util.Arrays.copyOf(lists, n);
+        FarCells[] use = java.util.Arrays.copyOf(lists, n);
         int ox = bx * BRICK_BLOCKS;
         int oy = by * BRICK_BLOCKS;
         int oz = bz * BRICK_BLOCKS;
@@ -464,79 +469,22 @@ final class FarHue {
     }
 
     /** Scratch of the single {@code lumis-far} worker thread. */
-    private static final float[] W = new float[BRICK * BRICK * BRICK];
-    private static final float[] CO = new float[BRICK * BRICK * BRICK];
-    private static final float[] CG = new float[BRICK * BRICK * BRICK];
-    private static final float[] BEST = new float[BRICK * BRICK * BRICK];
+    private static final FarCells.Sums SUMS = new FarCells.Sums();
 
-    /** Worker: splats each emitter into the brick's cells its light reaches. */
-    private static byte[] compute(int[][] lists, int ox, int oy, int oz) {
-        int cells = BRICK * BRICK * BRICK;
-        float[] w = W;
-        float[] co = CO;
-        float[] cg = CG;
-        float[] best = BEST;
-        java.util.Arrays.fill(w, 0f);
-        java.util.Arrays.fill(co, 0f);
-        java.util.Arrays.fill(cg, 0f);
-        java.util.Arrays.fill(best, 0f);
-        boolean any = false;
-        for (int[] e : lists) {
-            for (int i = 0; i < e.length; i += 4) {
-                int ex = e[i] - ox;
-                int ey = e[i + 1] - oy;
-                int ez = e[i + 2] - oz;
-                int word = e[i + 3];
-                int level = word >>> 16 & 15;
-                // Dark light (0.8.1) reads as neutral far away (the far volume keeps no darkness).
-                float c0 = EmitterColors.co(word);
-                float c1 = EmitterColors.cg(word);
-                for (int z = Math.max(0, Math.floorDiv(ez - level, CELL)); z <= Math.min(BRICK - 1, Math.floorDiv(ez + level, CELL)); z++) {
-                    for (int y = Math.max(0, Math.floorDiv(ey - level, CELL)); y <= Math.min(BRICK - 1, Math.floorDiv(ey + level, CELL)); y++) {
-                        for (int x = Math.max(0, Math.floorDiv(ex - level, CELL)); x <= Math.min(BRICK - 1, Math.floorDiv(ex + level, CELL)); x++) {
-                            // Distance from the emitter to the nearest point of the cell.
-                            float dx = Math.max(0, Math.max(x * CELL - ex, ex - (x * CELL + CELL)));
-                            float dy = Math.max(0, Math.max(y * CELL - ey, ey - (y * CELL + CELL)));
-                            float dz = Math.max(0, Math.max(z * CELL - ez, ez - (z * CELL + CELL)));
-                            // 0.14.4: out of reach before the square root.
-                            float d2 = dx * dx + dy * dy + dz * dz;
-                            if (d2 >= level * level) {
-                                continue;
-                            }
-                            float pred = level - (float) Math.sqrt(d2);
-                            if (pred <= 0f) {
-                                continue;
-                            }
-                            int t = (z * BRICK + y) * BRICK + x;
-                            w[t] += pred;
-                            co[t] += pred * c0;
-                            cg[t] += pred * c1;
-                            best[t] = Math.max(best[t], pred);
-                            any = true;
-                        }
-                    }
-                }
-            }
+    /** Worker: adds up what the sections' emitters give the brick's cells; null when no light reaches it. */
+    private static byte[] compute(FarCells[] sections, int ox, int oy, int oz) {
+        SUMS.clear();
+        for (FarCells section : sections) {
+            section.addTo(SUMS, ox, oy, oz);
         }
-        if (!any) {
+        if (!SUMS.any()) {
             return null;
         }
         byte[] out = FREE_OUT.poll();
         if (out == null) {
             out = new byte[BRICK_BYTES];
-        } else {
-            java.util.Arrays.fill(out, (byte) 0);
         }
-        for (int t = 0; t < cells; t++) {
-            if (w[t] <= 0f) {
-                continue;
-            }
-            int p = t * 4;
-            out[p] = (byte) Math.round(Math.max(0f, Math.min(1f, co[t] / w[t] * 0.25f + 0.5f)) * 255f);
-            out[p + 1] = (byte) Math.round(Math.max(0f, Math.min(1f, cg[t] / w[t] * 0.25f + 0.5f)) * 255f);
-            out[p + 2] = (byte) 255;
-            out[p + 3] = (byte) Math.round(Math.min(1f, best[t] / 15f) * 255f);
-        }
+        SUMS.write(out);
         return out;
     }
 

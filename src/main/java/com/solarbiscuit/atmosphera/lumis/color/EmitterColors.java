@@ -39,6 +39,8 @@ import java.util.Map;
  *       a green stem loses to a petal colour), relative to the torch flame; grey sprites stay neutral;</li>
  *   <li>neutral.</li>
  * </ol>
+ * 0.20.0: the color a rule finds then goes through the chosen {@link LightStyle}, except a resource pack's.
+ * <p>
  * Computed the first time a state is seen and cached by block-state id; reads are lock-free (0.5.8). Reset at login.
  */
 public final class EmitterColors {
@@ -184,6 +186,42 @@ public final class EmitterColors {
             "chandelier", "candelabra", "lightbulb", "bulb", "light", "lights");
 
     private record Tint(float[] rgb, String source) {
+    }
+
+    /** 0.20.0: the vanilla light each color of the table belongs to (its first name), for the styles' own colors. */
+    private static final Map<float[], String> KEYS = new java.util.IdentityHashMap<>();
+
+    static {
+        for (Map.Entry<String, float[]> e : VANILLA.entrySet()) {
+            if (e.getValue() != NEUTRAL) {
+                KEYS.put(e.getValue(), e.getKey());
+            }
+        }
+        KEYS.put(SOUL, "soul_torch");
+        KEYS.put(RED, "redstone_torch");
+    }
+
+    private static volatile LightStyle style = LightStyle.VIVID;
+
+    public static LightStyle style() {
+        return style;
+    }
+
+    /** The caller drops the cached colors afterwards ({@link #reset}). */
+    static void style(LightStyle to) {
+        style = to;
+    }
+
+    /** What a style's own table calls this light; "" for a color of another origin. */
+    private static String key(Tint t, BlockState state) {
+        if (t.source().equals("flame") || t.source().equals("candle")) {
+            return t.source();
+        }
+        if (t.source().equals("vanilla") && t.rgb() == NEUTRAL) {
+            String path = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
+            return path.equals("campfire") || path.equals("fire") ? path : path.equals("light") ? "" : "flame";
+        }
+        return KEYS.getOrDefault(t.rgb(), "");
     }
 
     /**
@@ -421,7 +459,10 @@ public final class EmitterColors {
             t = new Tint(NEUTRAL, "error");
         }
         lastSource = t.source();
-        return "dark".equals(t.source()) ? DARK : pack(t.rgb());
+        if ("dark".equals(t.source())) {
+            return DARK;
+        }
+        return pack("pack".equals(t.source()) ? t.rgb() : style.apply(t.rgb(), key(t, state)));
     }
 
     private static Tint rule(BlockState state) {

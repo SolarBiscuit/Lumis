@@ -9,6 +9,7 @@ import com.solarbiscuit.atmosphera.lib.gpu.TerrainSamplers;
 import com.solarbiscuit.atmosphera.lumis.util.LodTextureUnits;
 import com.solarbiscuit.atmosphera.lib.shader.ShaderHook;
 import com.solarbiscuit.atmosphera.lib.shader.ShaderSnippets;
+import com.solarbiscuit.atmosphera.lib.wind.AtmosClock;
 import com.solarbiscuit.atmosphera.lumis.Lumis;
 import com.solarbiscuit.atmosphera.lumis.LumisConfig;
 import net.minecraft.client.Minecraft;
@@ -140,10 +141,10 @@ public final class ColoredLight {
                     ? LumisConfig.colorDark.get().floatValue() : 0f;
         });
         // 0.14.0 (R-4): the colour fades where a light runs out (x: strength, y: level from which the colour is full).
-        FrameUniforms.vec4("lumis_HueEdge", "x: edge fade strength (0 = off), y: light level with full colour", out -> {
+        FrameUniforms.vec4("lumis_HueEdge", "x: edge fade strength (0 = off), y: light level with full color, z: firelight flicker (0 = off; 0.20.0)", out -> {
             out[0] = cfgEdge;
             out[1] = EDGE_FULL_LEVEL;
-            out[2] = 0f;
+            out[2] = cfgFlicker;
             out[3] = 0f;
         });
         FarHue.register();
@@ -195,6 +196,11 @@ public final class ColoredLight {
         // 0.13.8: the sky's darkening (time, rain, thunder) once per frame; it was computed per tinted vertex group.
         skyDarken = level != null ? level.getSkyDarken(1f) : 1f;
         ParticleTint.newFrame(++frames);
+        cfgFlicker = LumisConfig.colorFlicker.get().floatValue();
+        if (LumisConfig.colorStyle.get() != EmitterColors.style()) {
+            EmitterColors.style(LumisConfig.colorStyle.get());
+            recolourPending = true;
+        }
         boolean recolour = recolourPending;
         if (recolour) {
             recolourPending = false;
@@ -460,6 +466,15 @@ public final class ColoredLight {
         float r = Math.max(0f, 1f + (TINT[0] / l - 1f) * k) * dim;
         float g = Math.max(0f, 1f + (TINT[1] / l - 1f) * k) * dim;
         float b = Math.max(0f, 1f + (TINT[2] / l - 1f) * k) * dim;
+        if (cfgFlicker > 0f) {
+            Vec3 eye = Minecraft.getInstance().gameRenderer.getMainCamera().getPosition();
+            float fire = ColoredLightFlicker.at(x, y, z, eye.distanceToSqr(x, y, z), AtmosClock.worldSeconds(runningLevel, Minecraft.getInstance().getFrameTime()),
+                    cfgFlicker, TINT[0] / l, TINT[2] / l);
+            fire = 1f + (fire - 1f) * share * cover;
+            r *= fire;
+            g *= fire;
+            b *= fire;
+        }
         if (Math.abs(r - 1f) + Math.abs(g - 1f) + Math.abs(b - 1f) < 0.03f) {
             return false;
         }
@@ -572,6 +587,7 @@ public final class ColoredLight {
     /** 0.14.0 (R-4): edge fade strength, and the light level from which a light has its full colour. */
     private static float cfgEdge;
     static final float EDGE_FULL_LEVEL = 10f;
+    private static float cfgFlicker;
 
     /**
      * 0.14.0 (R-4): how much of a light's colour is left at this light level (1 = all): the colour fades towards the
