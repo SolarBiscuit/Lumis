@@ -50,8 +50,8 @@ import java.util.Set;
 import java.util.function.Supplier;
 
 /**
- * 0.14.0 (R-1): coral plants and coral fans give real block light, so Lumis's light colour can colour it (it only
- * colours light the game emits). The cached light emission of their block states is raised once tags load
+ * 0.14.0 (R-1): coral plants and coral fans give real block light, so Lumis's light color can color it (it only
+ * colors light the game emits). The cached light emission of their block states is raised once tags load
  * ({@link BlockStateBaseAccessor}): no cost on the light engine's path. Dead and bleached coral and coral blocks stay
  * dark.
  * <p>
@@ -89,7 +89,7 @@ public final class CoralLight {
      * run is cleared). Replaced whole; read by the chunk checks.
      */
     private static volatile Set<Block> targets = Set.of();
-    /** Client side: called after the applied levels changed (the light colour restarts). Null on a dedicated server. */
+    /** Client side: called after the applied levels changed (the light color restarts). Null on a dedicated server. */
     private static volatile Runnable onChange;
 
     /**
@@ -120,20 +120,26 @@ public final class CoralLight {
 
     /** Both sides, from Lumis's constructor (before it stops on a dedicated server). */
     public static void init(IEventBus modBus) {
-        if (Boolean.getBoolean("atmosphera.offlineDump")) {
-            return;
-        }
         ForgeConfigSpec.Builder b = new ForgeConfigSpec.Builder();
-        b.comment("Coral light (Lumis 0.14.0): live coral plants and coral fans give block light, so Lumis colours it.",
-                "Decided by the server (or the singleplayer world) and sent to clients with Lumis. A client never applies it",
-                "on a server without Lumis. It changes the light level, so mobs that need darkness spawn less near coral.").push("coral_light");
-        enabled = b.comment("Live coral plants and fans give light. Off: coral is dark, as in vanilla (light saved",
-                "while it was on is cleared as chunks load).").define("enabled", true);
-        plantLevel = b.comment("Light level of coral plants (tube, brain, bubble, fire, horn and modded ones).")
-                .defineInRange("plant_level", 6, 0, 15);
-        fanLevel = b.comment("Light level of coral fans, on the floor and on walls.").defineInRange("fan_level", 4, 0, 15);
-        extraBlocks = b.comment("More blocks that glow like coral: \"modid:block\" (plant level, or fan level when its id",
-                        "has \"fan\") or \"modid:block=level\". The block tag lumis:glowing_corals works too.")
+        // 0.20.2: the parts and the order of AtmospheraLib's TomlComments, by hand: a dedicated server may run Lumis without the
+        // library. The library's TomlCommentsTest checks them.
+        String applies = " Applies when the world or the server starts, or when the game notices the saved file.";
+        b.comment(" Coral light: live coral plants and coral fans give block light, so Lumis colors it. Decided by the",
+                " server (or the singleplayer world) and sent to clients with Lumis. A client never applies it on a",
+                " server without Lumis. It changes the light level, so mobs that need darkness spawn less near coral.")
+                .push("coral_light");
+        enabled = b.comment(" Coral light (only in this file)",
+                " Live coral plants and fans give light. Off: coral is dark, as in vanilla (light saved while it was on",
+                " is cleared as chunks load).", " Default: true.", applies).define("enabled", true);
+        plantLevel = b.comment(" Coral plant light (only in this file)",
+                " Light level of coral plants (tube, brain, bubble, fire, horn and modded ones). A torch has 14.",
+                " Default: 6.", applies).defineInRange("plant_level", 6, 0, 15);
+        fanLevel = b.comment(" Coral fan light (only in this file)", " Light level of coral fans, on the floor and on walls.",
+                " Default: 4.", applies).defineInRange("fan_level", 4, 0, 15);
+        extraBlocks = b.comment(" More glowing blocks (only in this file)",
+                        " Blocks that glow like coral: \"modid:block\" (plant level, or fan level when its id has \"fan\") or",
+                        " \"modid:block=level\". The block tag lumis:glowing_corals works too.",
+                        " A list: [\"first\", \"second\"]. Default: [] (empty).", applies)
                 .defineListAllowEmpty(List.of("extra_blocks"), List::of, o -> o instanceof String);
         b.pop();
         spec = b.build();
@@ -144,6 +150,9 @@ public final class CoralLight {
         }
         ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON, spec, "Atmosphera/lumis-common.toml");
         modBus.addListener(CoralLight::onConfigReload);
+        if (Boolean.getBoolean("atmosphera.offlineDump")) {
+            return; // no networking offline; the config above is registered, so that the tests see it (0.20.2)
+        }
 
         channel = NetworkRegistry.newSimpleChannel(new ResourceLocation(Lumis.MOD_ID, "coral"), () -> VERSION,
                 NetworkRegistry.acceptMissingOr(VERSION), NetworkRegistry.acceptMissingOr(VERSION));

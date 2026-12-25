@@ -21,7 +21,7 @@ import java.util.Map;
  */
 public final class DimensionProfiles {
     /**
-     * @param blockKelvin colour temperature of block light
+     * @param blockKelvin color temperature of block light
      * @param skyTint     whether sky light follows the time of day
      * @param sun         whether the directional sun/moon model runs
      * @param shadows     whether sun shadows run (Lumis 0.2)
@@ -42,7 +42,7 @@ public final class DimensionProfiles {
 
     private static final String DEFAULTS = """
             {
-              "_comment": "Lumis light per dimension id; 'default' covers every dimension not listed. block_kelvin: colour temperature of block light. sky_tint: sky light follows the time of day. sun: directional sun/moon shading. shadows: sun shadows (Lumis 0.2). cave_min: extra minimum brightness (0..0.2), added to the option.",
+              "_comment": "Lumis light per dimension id; 'default' covers every dimension not listed. block_kelvin: color temperature of block light. sky_tint: sky light follows the time of day. sun: directional sun/moon shading. shadows: sun shadows (Lumis 0.2). cave_min: extra minimum brightness (0..0.2), added to the option.",
               "default": { "block_kelvin": 2900, "sky_tint": true, "sun": true, "shadows": true, "cave_min": 0.0 },
               "minecraft:overworld": { "block_kelvin": 2900, "sky_tint": true, "sun": true, "shadows": true, "cave_min": 0.0 },
               "minecraft:the_nether": { "block_kelvin": 2400, "sky_tint": false, "sun": false, "shadows": false, "cave_min": 0.0 },
